@@ -395,7 +395,7 @@ def probe_media(path: Any) -> dict:
     """Duration, size, fps and whether the file has audio/video streams."""
     completed = subprocess.run(
         [_ffprobe(), "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)],
-        capture_output=True, text=True, timeout=120,
+        capture_output=True, encoding="utf-8", errors="replace", timeout=120,
     )
     if completed.returncode != 0:
         raise RuntimeError(f"ffprobe could not read {path}:\n{completed.stderr}")
@@ -433,7 +433,7 @@ def ffmpeg_has_subtitles() -> bool:
     global _subtitles_ok
     if _subtitles_ok is None:
         try:
-            completed = subprocess.run([_ffmpeg(), "-hide_banner", "-filters"], capture_output=True, text=True, timeout=30)
+            completed = subprocess.run([_ffmpeg(), "-hide_banner", "-filters"], capture_output=True, encoding="utf-8", errors="replace", timeout=30)
             _subtitles_ok = bool(re.search(r"\bsubtitles\b", completed.stdout + completed.stderr))
         except Exception:
             _subtitles_ok = False
@@ -605,7 +605,7 @@ def finalize_section_video(
     if loop or use_external:
         command += ["-t", f"{duration:.3f}"]
     command += ["-movflags", "+faststart", str(temporary)]
-    completed = subprocess.run(command, capture_output=True, text=True, cwd=str(work))
+    completed = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace", cwd=str(work))
     if completed.returncode != 0:
         raise RuntimeError(f"FFmpeg could not finish the section video:\n{completed.stderr[-1500:]}")
     temporary.replace(destination)
@@ -672,12 +672,12 @@ def combine_clips(
         temporary = destination.with_name(destination.stem + ".tmp.mp4")
         command = [_ffmpeg(), "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0",
                    "-i", str(listing), "-c", "copy", "-movflags", "+faststart", str(temporary)]
-        completed = subprocess.run(command, capture_output=True, text=True)
+        completed = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace")
         if completed.returncode != 0:  # parameters differ: join with re-encoding instead
             command = [_ffmpeg(), "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0",
                        "-i", str(listing), "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
                        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(temporary)]
-            completed = subprocess.run(command, capture_output=True, text=True)
+            completed = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace")
             if completed.returncode != 0:
                 raise RuntimeError(f"FFmpeg could not combine the clips:\n{completed.stderr[-1500:]}")
         temporary.replace(destination)
@@ -698,16 +698,38 @@ def glob_escape(value: str) -> str:
 
 
 # ============================================ engines with a maximum clip length
-def silence_midpoints(audio: Any, noise_db: int = -35, min_silence: float = 0.25) -> list[float]:
+
+def silence_midpoints(audio: Any, noise_db: int = -35, min_silence: float = 0.35) -> list[float]:
     """Centre of every pause in the narration (used to cut long audio between words)."""
     completed = subprocess.run(
-        [_ffmpeg(), "-hide_banner", "-nostats", "-i", str(audio), "-af",
-         f"silencedetect=noise={noise_db}dB:d={min_silence}", "-f", "null", "-"],
-        capture_output=True, text=True,
+        [
+            _ffmpeg(), "-hide_banner", "-nostats",
+            "-i", str(audio),
+            "-af", f"silencedetect=noise={noise_db}dB:d={min_silence}",
+            "-f", "null", "-"
+        ],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
     )
-    starts = [float(x) for x in re.findall(r"silence_start:\s*([0-9.]+)", completed.stderr)]
-    ends = [float(x) for x in re.findall(r"silence_end:\s*([0-9.]+)", completed.stderr)]
-    return [(a + b) / 2.0 for a, b in zip(starts, ends)]
+
+    stderr = completed.stderr or ""
+
+    starts = [
+        float(x)
+        for x in re.findall(r"silence_start:\s*([0-9.]+)", stderr)
+    ]
+    ends = [
+        float(x)
+        for x in re.findall(r"silence_end:\s*([0-9.]+)", stderr)
+    ]
+
+    return [
+        (start + end) / 2
+        for start, end in zip(starts, ends)
+        if end > start
+    ]
+
 
 
 def plan_audio_pieces(total: float, max_seconds: float, pauses: list[float]) -> list[tuple[float, float]]:
@@ -738,7 +760,7 @@ def split_audio(audio: Any, max_seconds: float, out_dir: Any, stem: str) -> list
         completed = subprocess.run(
             [_ffmpeg(), "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{start:.3f}", "-to", f"{end:.3f}",
              "-i", str(audio), "-c:a", "pcm_s16le", str(target)],
-            capture_output=True, text=True,
+            capture_output=True, encoding="utf-8", errors="replace",
         )
         if completed.returncode != 0:
             raise RuntimeError(f"FFmpeg could not split the audio:\n{completed.stderr[-800:]}")
@@ -752,11 +774,11 @@ def concat_files(files: list[Any], destination: Any) -> Path:
     listing = destination.with_suffix(".concat.txt")
     listing.write_text("\n".join(_concat_line(Path(str(f))) for f in files) + "\n", encoding="utf-8")
     base = [_ffmpeg(), "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(listing)]
-    completed = subprocess.run(base + ["-c", "copy", str(destination)], capture_output=True, text=True)
+    completed = subprocess.run(base + ["-c", "copy", str(destination)], capture_output=True, encoding="utf-8", errors="replace")
     if completed.returncode != 0:
         completed = subprocess.run(
             base + ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", str(destination)],
-            capture_output=True, text=True,
+            capture_output=True, encoding="utf-8", errors="replace",
         )
         if completed.returncode != 0:
             raise RuntimeError(f"FFmpeg could not join the pieces:\n{completed.stderr[-800:]}")
@@ -799,6 +821,44 @@ def generate_in_pieces(
             Path(item).unlink()
         except OSError:
             pass
+
+
+
+def _looks_like_poem_title(text: str) -> bool:
+    """Conservative title heuristic: short, heading-like first section only."""
+    value = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not value or len(value) > 72 or len(value.split()) > 12:
+        return False
+    if len([line for line in str(text).splitlines() if line.strip()]) > 2:
+        return False
+    if re.search(r"[।.!?]$", value):
+        return False
+    return True
+
+
+def _create_orange_title_video(audio: Path, title: str, destination: Path,
+                               width: int, height: int, fps: int, work_dir: Path) -> Path:
+    """Create an orange title-card source with the original audio."""
+    duration = max(3.0, probe_media(audio)["duration"])
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(destination.stem + ".tmp.mp4")
+    command = [
+        _ffmpeg(), "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i",
+        f"color=c=0xF28C28:s={int(width)}x{int(height)}:r={int(fps)}:d={duration:.3f}",
+        "-i", str(audio), "-map", "0:v:0", "-map", "1:a:0",
+        "-af", "apad", "-t", f"{duration:.3f}",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
+        "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(temporary),
+    ]
+    completed = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace", cwd=str(work_dir))
+    if completed.returncode != 0:
+        raise RuntimeError(f"Could not create orange poem-title video:\\n{completed.stderr[-1200:]}")
+    temporary.replace(destination)
+    return destination
+
 
 
 # ====================================================== the video stage runner
