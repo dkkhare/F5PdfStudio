@@ -2443,15 +2443,27 @@ def start_remote_ltx_video_generation(
     yield from _live_video_job('LTX 2.5 (Colab)', runner, finalize)
 
 
-def register_ltx_worker_from_ui(api_url, api_key):
+def _workflow_dropdown_update(choices, label):
+    return gr.Dropdown(
+        choices=choices,
+        value=[] if label.startswith("Registration") else ((choices or [None])[0]),
+        multiselect=label.startswith("Registration"),
+        label=label,
+        allow_custom_value=False,
+    )
+
+
+def register_ltx_worker_from_ui(api_url, api_key, selected_workflows):
     try:
-        message = register_ltx_api_worker(api_url, api_key)
+        message = register_ltx_api_worker(api_url, api_key, selected_workflows)
     except Exception as exc:
         message = f"LTX API workflow registration failed: {type(exc).__name__}: {exc}"
     choices = list_ltx_api_workflows()
-    return message, ltx_workers_markdown(), gr.Dropdown(
-        choices=choices, value=(choices or [None])[0],
-        label="Workflow JSON (auto-discovered)",
+    return (
+        message,
+        ltx_workers_markdown(),
+        _workflow_dropdown_update(choices, "Registration workflows (select one or more discovered JSON files)"),
+        _workflow_dropdown_update(choices, "Workflow JSON for video generation"),
     )
 
 
@@ -2461,9 +2473,11 @@ def refresh_ltx_workers_from_ui():
     except Exception as exc:
         message = f"LTX API health check failed: {type(exc).__name__}: {exc}"
     choices = list_ltx_api_workflows()
-    return message, ltx_workers_markdown(), gr.Dropdown(
-        choices=choices, value=(choices or [None])[0],
-        label="Workflow JSON (auto-discovered)",
+    return (
+        message,
+        ltx_workers_markdown(),
+        _workflow_dropdown_update(choices, "Registration workflows (select one or more discovered JSON files)"),
+        _workflow_dropdown_update(choices, "Workflow JSON for video generation"),
     )
 
 def remove_ltx_worker_from_ui(worker_id):
@@ -3034,9 +3048,16 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
             with gr.Row():
                 ltx_api_url = gr.Textbox(label="LTX API URL", placeholder="https://your-kaggle-or-colab-tunnel")
                 ltx_api_key = gr.Textbox(label="LTX API Key", type="password")
+            ltx_registration_workflows = gr.Dropdown(
+                choices=list_ltx_api_workflows(),
+                value=[],
+                multiselect=True,
+                label="Registration workflows (select one or more discovered JSON files)",
+                allow_custom_value=False,
+            )
             with gr.Row():
-                register_ltx_worker_button = gr.Button("Register LTX API worker", variant="primary")
-                refresh_ltx_workers_button = gr.Button("Check all workers / Refresh")
+                register_ltx_worker_button = gr.Button("Register selected workflow(s) on worker", variant="primary")
+                refresh_ltx_workers_button = gr.Button("Check workers / Refresh workflow files")
             with gr.Row():
                 ltx_remove_worker_id = gr.Number(value=None, precision=0, label="Worker ID to remove")
                 remove_ltx_worker_button = gr.Button("Remove worker")
@@ -3200,13 +3221,13 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
     generate_ltx_button.click(fn=start_remote_ltx_video_generation, inputs=[extracted_text, project_name, book_name, author_name, part_number, poet_image_state, video_colab_url, video_colab_token, ltx_mode, ltx_prompt, ltx_duration, ltx_fps, ltx_audio, burn_subtitles, output_resolution, subtitle_font, subtitle_font_size, max_clip_minutes], outputs=[ltx_status, ltx_preview, ltx_download], concurrency_limit=1, concurrency_id="video_generation")
     register_ltx_worker_button.click(
         fn=register_ltx_worker_from_ui,
-        inputs=[ltx_api_url, ltx_api_key],
-        outputs=[ltx_worker_action_status, ltx_workers_table, ltx23_workflow],
+        inputs=[ltx_api_url, ltx_api_key, ltx_registration_workflows],
+        outputs=[ltx_worker_action_status, ltx_workers_table, ltx_registration_workflows, ltx23_workflow],
     )
     refresh_ltx_workers_button.click(
         fn=refresh_ltx_workers_from_ui,
         inputs=[],
-        outputs=[ltx_worker_action_status, ltx_workers_table, ltx23_workflow],
+        outputs=[ltx_worker_action_status, ltx_workers_table, ltx_registration_workflows, ltx23_workflow],
     )
     remove_ltx_worker_button.click(
         fn=remove_ltx_worker_from_ui,
@@ -3217,7 +3238,7 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
         ltx_workers_timer.tick(
             fn=refresh_ltx_workers_from_ui,
             inputs=[],
-            outputs=[ltx_worker_action_status, ltx_workers_table, ltx23_workflow],
+            outputs=[ltx_worker_action_status, ltx_workers_table, ltx_registration_workflows, ltx23_workflow],
             show_progress="hidden",
         )
     generate_ltx23_button.click(
