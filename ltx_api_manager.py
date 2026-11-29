@@ -184,7 +184,7 @@ def _register_one(base_url: str, api_key: str, path: str | Path) -> tuple[str, s
     response = requests.post(
         f"{base_url}/workflows/register",
         headers={**_headers(api_key), "Content-Type": "application/json"},
-        json={"name": name, "workflow": workflow},
+        json={"name": name, "workflow": workflow, "overwrite": True},
         timeout=120,
     )
     if not response.ok:
