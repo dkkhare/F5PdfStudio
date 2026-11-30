@@ -182,7 +182,7 @@ def _register_one(base_url: str, api_key: str, path: str | Path) -> tuple[str, s
     import hashlib
     fingerprint = hashlib.sha256(raw).hexdigest()
     response = requests.post(
-        f"{base_url}/workflows/register",
+        f"{base_url}/register_workflow",
         headers={**_headers(api_key), "Content-Type": "application/json"},
         json={"name": name, "workflow": workflow, "overwrite": True},
         timeout=120,
@@ -192,10 +192,16 @@ def _register_one(base_url: str, api_key: str, path: str | Path) -> tuple[str, s
             f"Workflow registration failed for {name} (HTTP {response.status_code}): "
             f"{response.text[:2000]}"
         )
-    body = response.json()
-    workflow_id = str(body.get("workflow_id") or "").strip()
-    if not body.get("success", True) or not workflow_id:
-        raise RuntimeError(f"Worker did not return a valid workflow_id for {name}: {body}")
+    try:
+        body = response.json()
+    except ValueError:
+        body = {}
+    # Worker API versions may return workflow_id, id, or only success/name.
+    workflow_id = str(
+        body.get("workflow_id") or body.get("id") or body.get("name") or name
+    ).strip()
+    if not body.get("success", True):
+        raise RuntimeError(f"Worker rejected workflow {name}: {body}")
     return name, workflow_id, str(Path(path).resolve()), fingerprint
 
 
