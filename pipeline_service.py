@@ -484,6 +484,16 @@ def paginate_text(text: str, max_chars: int = 36, max_lines: int = 3, preserve_l
             for line in raw.split("\n")
         ]
         source_lines = [line for line in source_lines if line]
+        # Keep each original poetic line intact and ensure punctuation is attached
+        # to the line, never stranded on a new wrapped visual line.
+        source_lines = [
+            re.sub(r"\s+([,.;!?।])", r"\1", line).rstrip(" ,;")
+            for line in source_lines
+        ]
+        source_lines = [
+            line if line.endswith((",", ".", "।", "!", "?")) else line + "."
+            for line in source_lines
+        ]
         pages = []
         for index in range(0, len(source_lines), 4):
             wrapped_group = []
