@@ -661,7 +661,7 @@ def generate_ltx_api_video(
     image_path: str | Path | None = None,
     reference_video_path: str | Path | None = None,
     duration: float = 5,
-    fps: int = DEFAULT_VIDEO_FPS,
+    fps: int | None = None,
     width: int = 1280,
     height: int = 720,
     seed: int = -1,
