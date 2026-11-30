@@ -986,12 +986,17 @@ def generate_audiobook(
         previous_engine != provider_engine or previous_voice != current_voice.lower()
     ):
         previous = {}
-    if previous and str(previous.get("sections_fingerprint") or "") != sections_fingerprint:
+    saved_sections_fingerprint = str(previous.get("sections_fingerprint") or "").strip()
+    # A pre-fingerprint checkpoint is a legacy resume record. Its completed
+    # section numbers remain usable when the corresponding WAVs exist; new
+    # checkpoints always carry a fingerprint and must match exactly.
+    if previous and saved_sections_fingerprint and saved_sections_fingerprint != sections_fingerprint:
         previous = {}
     completed = {
         int(value)
         for value in previous.get("completed_sections", [])
         if str(value).isdigit()
+        and _pipeline.audio_section_path(destination, int(value)).is_file()
     }
     section_files: list[str] = []
     total = len(normalised)
