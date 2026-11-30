@@ -471,31 +471,26 @@ def layout_for(width: int, height: int, font_size: int) -> tuple[int, int]:
 
 
 def _poetry_source_lines(text: str) -> list[str]:
-    """Recover poetic lines from OCR/TTS text where visual wraps split a line.
+    """Return original poetry lines; visual wrapping happens only afterwards.
 
-    A newline is considered a real poetic boundary only when the preceding
-    line ends in comma/full stop (or Hindi danda). Otherwise the next line is
-    joined to it. Every recovered line is normalized to end in , or .
+    Section text is the authoritative source for poetic line boundaries.
+    Do not infer boundaries from punctuation: a poetic line can end without
+    punctuation in the source, and OCR/editor wrapping must not merge verses.
     """
     raw_lines = [
         re.sub(r"[ \t]+", " ", line).strip()
         for line in str(text or "").replace("\r", "").split("\n")
     ]
-    raw_lines = [line for line in raw_lines if line]
-    recovered: list[str] = []
-    pending = ""
+    source_lines = []
     for line in raw_lines:
-        line = re.sub(r"\s+([,.;!?।])", r"\1", line)
-        pending = f"{pending} {line}".strip() if pending else line
-        if pending.endswith((",", ".", "।")):
-            recovered.append(pending)
-            pending = ""
-    if pending:
-        recovered.append(pending.rstrip(" ,;") + ".")
-    return [
-        line if line.endswith((",", ".")) else line.rstrip("।") + "."
-        for line in recovered
-    ]
+        if not line:
+            continue
+        line = re.sub(r"\s+([,.;!?।])", r"\1", line).rstrip()
+        line = line.rstrip(" ,;")
+        if not line.endswith((",", ".")):
+            line = line.rstrip("।") + "."
+        source_lines.append(line)
+    return source_lines
 
 
 def paginate_text(text: str, max_chars: int = 36, max_lines: int = 3, preserve_lines: bool = False) -> list[str]:
@@ -967,6 +962,11 @@ def run_video_stage(
                 f"Generate the audio first. {len(missing)} section audio file(s) are missing, "
                 f"for example {example} (sections {missing[:10]})."
             )
+
+    # Poetry videos always burn subtitles. Normalize this BEFORE the early
+    # SRT-generation condition; otherwise an unchecked UI burn toggle skips
+    # SRT creation even though poetry requires burned captions.
+    burn = bool(burn or poetry)
 
     # Produce the project SRT as soon as the narration files are available.
     # This is independent of video generation, so a failed/stopped video job
