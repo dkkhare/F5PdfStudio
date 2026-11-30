@@ -471,26 +471,32 @@ def layout_for(width: int, height: int, font_size: int) -> tuple[int, int]:
 
 
 def _poetry_source_lines(text: str) -> list[str]:
-    """Return original poetry lines; visual wrapping happens only afterwards.
+    """Reconstruct poetic lines from text that may be visually wrapped.
 
-    Section text is the authoritative source for poetic line boundaries.
-    Do not infer boundaries from punctuation: a poetic line can end without
-    punctuation in the source, and OCR/editor wrapping must not merge verses.
+    The poetry workflow requires every original poetic line to end with a
+    comma or full stop. Therefore punctuation, not editor/OCR newline wrapping,
+    is the reliable line boundary: accumulate wrapped fragments until a
+    comma/full stop is reached, then start the next poetic line.
     """
     raw_lines = [
         re.sub(r"[ \t]+", " ", line).strip()
         for line in str(text or "").replace("\r", "").split("\n")
     ]
-    source_lines = []
-    for line in raw_lines:
-        if not line:
+    recovered: list[str] = []
+    pending = ""
+    for fragment in raw_lines:
+        if not fragment:
             continue
-        line = re.sub(r"\s+([,.;!?।])", r"\1", line).rstrip()
-        line = line.rstrip(" ,;")
-        if not line.endswith((",", ".")):
-            line = line.rstrip("।") + "."
-        source_lines.append(line)
-    return source_lines
+        fragment = re.sub(r"\s+([,.;!?।])", r"\1", fragment).strip()
+        pending = f"{pending} {fragment}".strip() if pending else fragment
+        # A comma or full stop marks the end of a poetic line. Ignore other
+        # punctuation because it may occur inside a line.
+        if pending.endswith((",", ".")):
+            recovered.append(pending)
+            pending = ""
+    if pending:
+        recovered.append(pending.rstrip(" ,;।") + ".")
+    return recovered
 
 
 def paginate_text(text: str, max_chars: int = 36, max_lines: int = 3, preserve_lines: bool = False) -> list[str]:
