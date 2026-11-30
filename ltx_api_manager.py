@@ -18,7 +18,7 @@ from urllib.parse import urljoin
 
 import requests
 
-from video_config import DEFAULT_VIDEO_FPS
+from video_config import DEFAULT_VIDEO_FPS, normalize_video_fps
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
@@ -718,7 +718,7 @@ def generate_ltx_api_video(
         prompt=positive_prompt,
         negative_prompt=str(negative_prompt or "").strip(),
         duration=float(max(0.1, min(600.0, float(duration)))),
-        fps=int(fps),
+        fps=normalize_video_fps(fps),
         width=int(max(1, min(8192, int(width)))),
         height=int(max(1, min(8192, int(height)))),
         seed=chosen_seed,
@@ -740,7 +740,7 @@ def generate_ltx_api_video(
         "negative_prompt": str(negative_prompt or ""),
         "seed": str(chosen_seed),
         "duration": str(float(max(0.1, min(600.0, float(duration))))),
-        "fps": str(int(fps)),
+        "fps": str(normalize_video_fps(fps)),
         "width": str(int(max(1, min(8192, int(width))))),
         "height": str(int(max(1, min(8192, int(height))))),
         "auto_size": "false",
