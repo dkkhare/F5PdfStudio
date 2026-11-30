@@ -945,6 +945,11 @@ def run_video_stage(
                      "font_size": int(font_size), "mux_audio": bool(mux_audio)})
     signature = video_signature(engine, sections, settings, audio_files)
     previous = _read_json(checkpoint_file)
+    # Older releases stored the active engine's progress only in the shared
+    # video_checkpoint.json. Reuse it only when its full signature matches this
+    # exact engine, section list, settings and audio set.
+    if not previous and compat_file.is_file():
+        previous = _read_json(compat_file)
     completed: dict[int, dict] = {}
     if previous.get("signature") == signature:
         for key, entry in (previous.get("sections") or {}).items():
