@@ -2619,7 +2619,7 @@ def start_remote_ltx23_video_generation(
                 audio_path=piece_audio,
                 reference_video_path=reference["video"],
                 duration=float(max(1, min(60, math.ceil(seconds)))),
-                fps=25,
+                fps=int(ltx23_fps or DEFAULT_VIDEO_FPS),
                 width=int(ltx23_width or 1280),
                 height=int(ltx23_height or 720),
                 seed=int(ltx23_seed if ltx23_seed is not None else -1),
@@ -3111,7 +3111,7 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
             ltx_workers_table = gr.Markdown(ltx_workers_markdown())
             with gr.Row():
                 ltx23_duration = gr.Slider(2, 60, value=20, step=1, label="Maximum seconds per render (longer section audio is cut at pauses, rendered in pieces and joined)")
-                ltx23_fps = gr.Dropdown(choices=[25], value=25, label="FPS", interactive=False)
+                ltx23_fps = gr.Dropdown(choices=[DEFAULT_VIDEO_FPS], value=DEFAULT_VIDEO_FPS, label="FPS (configured)", interactive=False)
                 ltx23_width = gr.Dropdown(choices=[512, 640, 768, 832, 1024, 1280, 1536], value=1280, label="Width")
                 ltx23_height = gr.Dropdown(choices=[320, 384, 480, 512, 576, 720, 832, 1024], value=720, label="Height")
                 ltx23_seed = gr.Number(value=-1, precision=0, label="Seed (-1 = random)")
