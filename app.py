@@ -1940,9 +1940,16 @@ def _video_outputs(result):
     # Remote video tabs use a multi-file download component. Include the SRT
     # alongside the MP4 outputs so the generated subtitle file is actually
     # downloadable for every video engine, not merely mentioned in status.
-    subtitle_file = result.get("subtitle_file")
-    if subtitle_file and Path(str(subtitle_file)).is_file():
-        downloads = [*downloads, str(subtitle_file)]
+    subtitle_files = result.get("subtitle_files") or []
+    if subtitle_files:
+        downloads.extend(
+            str(path) for path in subtitle_files
+            if path and Path(str(path)).is_file()
+        )
+    else:
+        subtitle_file = result.get("subtitle_file")
+        if subtitle_file and Path(str(subtitle_file)).is_file():
+            downloads.append(str(subtitle_file))
     preview = clips[0] if clips else (
         next((path for path in downloads if str(path).lower().endswith(".mp4")), None)
     )
