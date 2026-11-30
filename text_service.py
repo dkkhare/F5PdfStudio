@@ -49,6 +49,17 @@ def detect_chapters(text: str):
 
     chapters = []
 
+    # Keep all introductory content before the first detected chapter
+    # heading. Previously this content was silently discarded whenever
+    # the document contained at least one chapter heading.
+    first_heading_start = matches[0].start()
+    introduction = text[:first_heading_start].strip()
+    if introduction:
+        chapters.append({
+            "title": "Introduction",
+            "text": introduction,
+        })
+
     for index, match in enumerate(matches):
         start = match.start()
 
@@ -57,10 +68,12 @@ def detect_chapters(text: str):
         else:
             end = len(text)
 
-        chapters.append({
-            "title": match.group(0).strip(),
-            "text": text[start:end].strip(),
-        })
+        chapter_text = text[start:end].strip()
+        if chapter_text:
+            chapters.append({
+                "title": match.group(0).strip(),
+                "text": chapter_text,
+            })
 
     return chapters
 
@@ -339,4 +352,3 @@ def split_document_into_tts_chapters(
             "sections": sections,
         })
     return result
-
