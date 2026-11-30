@@ -26,6 +26,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
+from video_config import DEFAULT_VIDEO_FPS
+
 DEFAULT_MAX_CLIP_SECONDS = 600          # 10 minutes
 SECTION_DIGITS = 3
 
@@ -531,7 +533,7 @@ def finalize_section_video(
     burn: bool = True,
     width: int = 1920,
     height: int = 1080,
-    fps: int = 25,
+    fps: int = DEFAULT_VIDEO_FPS,
     font_name: str = "Nirmala UI",
     font_size: int = 28,
     poetry: bool = False,
