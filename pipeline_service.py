@@ -470,34 +470,44 @@ def layout_for(width: int, height: int, font_size: int) -> tuple[int, int]:
     return chars, lines
 
 
-def paginate_text(text: str, max_chars: int = 36, max_lines: int = 3, preserve_lines: bool = False) -> list[str]:
-    """Split the section text into pages that fit on screen.
+def _poetry_source_lines(text: str) -> list[str]:
+    """Recover poetic lines from OCR/TTS text where visual wraps split a line.
 
-    Poetry keeps its line breaks and shows a whole stanza (up to six lines) on one page.
+    A newline is considered a real poetic boundary only when the preceding
+    line ends in comma/full stop (or Hindi danda). Otherwise the next line is
+    joined to it. Every recovered line is normalized to end in , or .
     """
+    raw_lines = [
+        re.sub(r"[ \t]+", " ", line).strip()
+        for line in str(text or "").replace("\r", "").split("\n")
+    ]
+    raw_lines = [line for line in raw_lines if line]
+    recovered: list[str] = []
+    pending = ""
+    for line in raw_lines:
+        line = re.sub(r"\s+([,.;!?।])", r"\1", line)
+        pending = f"{pending} {line}".strip() if pending else line
+        if pending.endswith((",", ".", "।")):
+            recovered.append(pending)
+            pending = ""
+    if pending:
+        recovered.append(pending.rstrip(" ,;") + ".")
+    return [
+        line if line.endswith((",", ".")) else line.rstrip("।") + "."
+        for line in recovered
+    ]
+
+
+def paginate_text(text: str, max_chars: int = 36, max_lines: int = 3, preserve_lines: bool = False) -> list[str]:
+    """Split section text into subtitle pages; poetry is exactly four source lines per page."""
     raw = str(text or "").replace("\r", "")
     if preserve_lines:
-        # Poetry is grouped by four source lines. Wrapping is visual only:
-        # a long poetic line stays in its original four-line subtitle group.
-        source_lines = [
-            re.sub(r"[ \t]+", " ", line).strip()
-            for line in raw.split("\n")
-        ]
-        source_lines = [line for line in source_lines if line]
-        # Keep each original poetic line intact and ensure punctuation is attached
-        # to the line, never stranded on a new wrapped visual line.
-        source_lines = [
-            re.sub(r"\s+([,.;!?।])", r"\1", line).rstrip(" ,;")
-            for line in source_lines
-        ]
-        source_lines = [
-            line if line.endswith((",", ".", "।", "!", "?")) else line + "."
-            for line in source_lines
-        ]
+        source_lines = _poetry_source_lines(raw)
         pages = []
         for index in range(0, len(source_lines), 4):
+            group = source_lines[index:index + 4]
             wrapped_group = []
-            for poetic_line in source_lines[index:index + 4]:
+            for poetic_line in group:
                 wrapped_group.extend(_wrap_words(poetic_line, max_chars) or [poetic_line])
             pages.append("\n".join(wrapped_group))
         return [page for page in pages if page.strip()]
@@ -962,6 +972,7 @@ def run_video_stage(
     # This is independent of video generation, so a failed/stopped video job
     # cannot prevent the user from receiving the correctly grouped subtitles.
     subtitle_file: Optional[str] = None
+    subtitle_files: list[str] = []
     if burn and all(audio_files):
         audio_entries = []
         for audio_file in audio_files:
@@ -969,10 +980,18 @@ def run_video_stage(
             if audio_duration <= 0:
                 raise RuntimeError(f"Cannot create audio-timed subtitles: invalid audio duration for {audio_file}")
             audio_entries.append({"duration": audio_duration})
-        subtitle_file = write_project_srt(
-            directory, sections, audio_entries, prefix_for(directory),
-            font_size, width, height, poetry,
-        )
+        if poetry:
+            subtitle_files = write_section_srts(
+                directory, sections, audio_entries, prefix_for(directory),
+                font_size, width, height,
+            )
+            subtitle_file = subtitle_files[0] if subtitle_files else None
+        else:
+            subtitle_file = write_project_srt(
+                directory, sections, audio_entries, prefix_for(directory),
+                font_size, width, height, False,
+            )
+            subtitle_files = [subtitle_file] if subtitle_file else []
 
     video_dir = video_directory(directory)
     section_dir = video_section_directory(directory)
@@ -1113,10 +1132,31 @@ def run_video_stage(
         "final_clips": final_clips,
         "final_video": final_clips[0]["path"] if final_clips else None,
         "subtitle_file": subtitle_file,
+        "subtitle_files": subtitle_files,
         "checkpoint_file": str(checkpoint_file),
         "output_directory": str(video_dir),
         "warnings": warnings,
     }
+
+
+def write_section_srts(project_dir: Any, sections: list[str], ordered: list[dict], prefix: str,
+                       font_size: int, width: int, height: int) -> list[str]:
+    """Write one independently timed SRT per poetry audio/video section."""
+    chars, _ = layout_for(width, height, font_size)
+    destination_dir = video_directory(project_dir) / "subtitles"
+    destination_dir.mkdir(parents=True, exist_ok=True)
+    outputs: list[str] = []
+    for index, (section_text, entry) in enumerate(zip(sections, ordered), start=1):
+        pages = paginate_text(section_text, chars, 4, preserve_lines=True)
+        timings = page_timings(pages, float(entry["duration"]))
+        blocks = [
+            f"{number}\n{_srt_time(start)} --> {_srt_time(end)}\n{page}"
+            for number, (page, (start, end)) in enumerate(zip(pages, timings), start=1)
+        ]
+        destination = destination_dir / f"{prefix}_section_{index:03d}.srt"
+        destination.write_text("\n\n".join(blocks) + ("\n" if blocks else ""), encoding="utf-8-sig")
+        outputs.append(str(destination))
+    return outputs
 
 
 def write_project_srt(project_dir: Any, sections: list[str], ordered: list[dict], prefix: str,
