@@ -958,6 +958,22 @@ def run_video_stage(
                 f"for example {example} (sections {missing[:10]})."
             )
 
+    # Produce the project SRT as soon as the narration files are available.
+    # This is independent of video generation, so a failed/stopped video job
+    # cannot prevent the user from receiving the correctly grouped subtitles.
+    subtitle_file: Optional[str] = None
+    if poetry and all(audio_files):
+        audio_entries = []
+        for audio_file in audio_files:
+            audio_duration = float(probe_media(audio_file)["duration"] or 0.0)
+            if audio_duration <= 0:
+                raise RuntimeError(f"Cannot create audio-timed poetry subtitles: invalid audio duration for {audio_file}")
+            audio_entries.append({"duration": audio_duration})
+        subtitle_file = write_project_srt(
+            directory, sections, audio_entries, prefix_for(directory),
+            font_size, width, height, True,
+        )
+
     video_dir = video_directory(directory)
     section_dir = video_section_directory(directory)
     work_dir = video_dir / "work" / safe_stem(engine, "engine")
@@ -1072,7 +1088,6 @@ def run_video_stage(
         stopped = False   # Stop arrived after the last section: everything is done, so finish normally
     ordered = [completed[i] for i in sorted(completed)]
     final_clips: list[dict] = []
-    subtitle_file: Optional[str] = None
     if not stopped and len(completed) == total and total:
         update_stage(directory, "video", "completed", done=total, total=total, engine=engine,
                      message=f"All {total} section videos finished.")
@@ -1080,8 +1095,6 @@ def run_video_stage(
         say("Combining section videos into clips…", total)
         final_clips = combine_clips([e["path"] for e in ordered], video_dir, prefix, max_clip_seconds,
                                     [e["duration"] for e in ordered])
-        if burn:
-            subtitle_file = write_project_srt(directory, sections, ordered, prefix, font_size, width, height, poetry)
         update_stage(directory, "combine", "completed", done=len(final_clips), total=len(final_clips), engine=engine,
                      message=f"{len(final_clips)} clip(s) of at most {max_clip_seconds / 60:g} minutes: "
                              + ", ".join(Path(c["path"]).name for c in final_clips))
