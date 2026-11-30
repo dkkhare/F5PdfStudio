@@ -35,6 +35,7 @@ from text_service import (
     clean_text,
     detect_chapters,
     split_for_tts,
+    split_document_into_tts_chapters,
 )
 
 from tts_provider import (
@@ -614,32 +615,17 @@ def analyse_chapters(
             "There is no usable text to analyse."
         )
 
-    chapters = detect_chapters(
-        corrected_text
+    chapter_sections = split_document_into_tts_chapters(
+        corrected_text,
+        int(maximum_characters),
+        book_type=book_type or "Others",
     )
-
     all_sections = []
     preview_parts = []
 
-    for chapter_number, chapter in enumerate(
-        chapters,
-        start=1,
-    ):
-        chapter_title = chapter.get(
-            "title",
-            f"Chapter {chapter_number}",
-        )
-
-        chapter_text = chapter.get(
-            "text",
-            "",
-        )
-
-        sections = split_for_tts(
-            chapter_text,
-            int(maximum_characters),
-            book_type=book_type or "Others",
-        )
+    for chapter in chapter_sections:
+        chapter_title = chapter["title"]
+        sections = chapter["sections"]
 
         preview_parts.append(
             f"========== {chapter_title} =========="
@@ -670,7 +656,7 @@ def analyse_chapters(
 
     status = (
         "Text analysis completed.\n"
-        f"Chapters detected: {len(chapters)}\n"
+        f"Chapters detected: {len(chapter_sections)}\n"
         f"TTS sections prepared: "
         f"{len(all_sections)}\n"
         f"Largest section: "
@@ -1327,6 +1313,7 @@ def check_installation():
 
 def start_generation(
     corrected_text,
+    section_preview,
     book_type,
     book_name,
     part_number,
@@ -1447,18 +1434,47 @@ def start_generation(
             "between sections and 450 ms between lines."
         )
 
-    # One canonical section list per project: audio, video and the burned text all use it.
-    sections = _video_sections(
-        project_directory,
-        corrected_text,
-        maximum_characters,
-        book_type,
+    # Audio Production must consume the exact section boundaries shown in Text Editor.
+    # Do not run the splitter again here: that was causing the editor's four-line
+    # Poetry sections to be regrouped into smaller sections before provider dispatch.
+    section_pattern = re.compile(
+        r"---\s*SECTION\s+\d+\s*---\s*(.*?)(?=\n\s*(?:---\s*SECTION\s+\d+\s*---|={5,}[^\n]*={5,})|\Z)",
+        re.IGNORECASE | re.DOTALL,
     )
+    sections = [
+        match.group(1).strip()
+        for match in section_pattern.finditer(str(section_preview or ""))
+        if match.group(1).strip()
+    ]
+    if not sections:
+        # Backward-compatible fallback when the user has not clicked Detect Sections.
+        sections = _video_sections(
+            project_directory,
+            corrected_text,
+            maximum_characters,
+            book_type,
+        )
 
     if not sections:
         raise gr.Error(
             "No TTS sections could be prepared."
         )
+    # Diagnostic shows the exact logical sections handed to generate_audiobook.
+    section_diagnostic = [
+        "TEXT EDITOR → AUDIO PROVIDER INPUT CHECK",
+        f"Provider: {selected_engine}",
+        f"Total logical sections: {len(sections)}",
+        "",
+    ]
+    for section_number, section_text in enumerate(sections, start=1):
+        nonempty_lines = [line for line in str(section_text).splitlines() if line.strip()]
+        section_diagnostic.extend([
+            f"SECTION {section_number:04d} | {len(nonempty_lines)} lines | {len(section_text)} characters",
+            str(section_text),
+            "-" * 48,
+        ])
+    section_diagnostic_text = "\n".join(section_diagnostic)
+
     section_weights = [max(1, len(section)) for section in sections]
 
     largest_section = max(
@@ -1641,6 +1657,7 @@ def start_generation(
 
     yield (
         last_status,
+        section_diagnostic_text,
         None,
         None,
         None,
@@ -1659,6 +1676,7 @@ def start_generation(
         except queue.Empty:
             yield (
                 last_status,
+                section_diagnostic_text,
                 None,
                 None,
                 None,
@@ -1694,6 +1712,7 @@ def start_generation(
 
             yield (
                 last_status,
+                section_diagnostic_text,
                 None,
                 None,
                 None,
@@ -1753,6 +1772,7 @@ def start_generation(
 
                 yield (
                     last_status,
+                    section_diagnostic_text,
                     final_wav,
                     final_wav,
                     final_mp3,
@@ -1771,6 +1791,7 @@ def start_generation(
 
                 yield (
                     last_status,
+                    section_diagnostic_text,
                     None,
                     None,
                     None,
@@ -1789,6 +1810,7 @@ def start_generation(
 
                 yield (
                     last_status,
+                    section_diagnostic_text,
                     None,
                     None,
                     None,
@@ -1857,7 +1879,14 @@ def _video_sections(project_directory, corrected_text, maximum_characters=None, 
     # Always go through get_canonical_sections. Its fingerprint includes the
     # book type, size limit and splitter-version, so old text-only cached
     # sections cannot bypass updated Poetry/Heading 2 rules.
-    sections = pipeline.get_canonical_sections(project_directory, text, kind, limit, split_for_tts)
+    # Use the exact same chapter-by-chapter splitter as the Text Editor preview.
+    # This prevents audio production from regrouping the editor's four-line
+    # Poetry sections differently when chapter boundaries are present.
+    def split_like_text_editor(source_text, max_chars, book_type="Others"):
+        chapter_groups = split_document_into_tts_chapters(source_text, max_chars, book_type)
+        return [section for chapter in chapter_groups for section in chapter["sections"]]
+
+    sections = pipeline.get_canonical_sections(project_directory, text, kind, limit, split_like_text_editor)
     pipeline.update_stage(
         project_directory, "sections", "completed", done=len(sections), total=len(sections),
         message=f"{len(sections)} sections ({kind}, up to {limit} characters each).",
@@ -2414,15 +2443,27 @@ def start_remote_ltx_video_generation(
     yield from _live_video_job('LTX 2.5 (Colab)', runner, finalize)
 
 
-def register_ltx_worker_from_ui(api_url, api_key):
+def _workflow_dropdown_update(choices, label):
+    return gr.Dropdown(
+        choices=choices,
+        value=[] if label.startswith("Registration") else ((choices or [None])[0]),
+        multiselect=label.startswith("Registration"),
+        label=label,
+        allow_custom_value=False,
+    )
+
+
+def register_ltx_worker_from_ui(api_url, api_key, selected_workflows):
     try:
-        message = register_ltx_api_worker(api_url, api_key)
+        message = register_ltx_api_worker(api_url, api_key, selected_workflows)
     except Exception as exc:
         message = f"LTX API workflow registration failed: {type(exc).__name__}: {exc}"
     choices = list_ltx_api_workflows()
-    return message, ltx_workers_markdown(), gr.Dropdown(
-        choices=choices, value=(choices or [None])[0],
-        label="Workflow JSON (auto-discovered)",
+    return (
+        message,
+        ltx_workers_markdown(),
+        _workflow_dropdown_update(choices, "Registration workflows (select one or more discovered JSON files)"),
+        _workflow_dropdown_update(choices, "Workflow JSON for video generation"),
     )
 
 
@@ -2432,9 +2473,11 @@ def refresh_ltx_workers_from_ui():
     except Exception as exc:
         message = f"LTX API health check failed: {type(exc).__name__}: {exc}"
     choices = list_ltx_api_workflows()
-    return message, ltx_workers_markdown(), gr.Dropdown(
-        choices=choices, value=(choices or [None])[0],
-        label="Workflow JSON (auto-discovered)",
+    return (
+        message,
+        ltx_workers_markdown(),
+        _workflow_dropdown_update(choices, "Registration workflows (select one or more discovered JSON files)"),
+        _workflow_dropdown_update(choices, "Workflow JSON for video generation"),
     )
 
 def remove_ltx_worker_from_ui(worker_id):
@@ -2895,6 +2938,7 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
             resume_button = gr.Button("Resume")
             stop_button = gr.Button("Stop after current section", variant="stop")
         progress_status = gr.Textbox(label="Audio generation progress", value="Ready", lines=12, interactive=False, elem_classes=["status-output"])
+        section_diagnostic = gr.Textbox(label="Exact sections sent to TTS (diagnostic)", value="Generate audio to inspect the exact section text and line counts passed to the provider.", lines=24, interactive=False)
         audio_progress_bar = gr.Slider(0, 100, value=0, step=0.1, label="Audio generation progress (%)", interactive=False)
         final_audio = gr.Audio(label="Completed audiobook preview")
         with gr.Row():
@@ -3004,9 +3048,16 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
             with gr.Row():
                 ltx_api_url = gr.Textbox(label="LTX API URL", placeholder="https://your-kaggle-or-colab-tunnel")
                 ltx_api_key = gr.Textbox(label="LTX API Key", type="password")
+            ltx_registration_workflows = gr.Dropdown(
+                choices=list_ltx_api_workflows(),
+                value=[],
+                multiselect=True,
+                label="Registration workflows (select one or more discovered JSON files)",
+                allow_custom_value=False,
+            )
             with gr.Row():
-                register_ltx_worker_button = gr.Button("Register LTX API worker", variant="primary")
-                refresh_ltx_workers_button = gr.Button("Check all workers / Refresh")
+                register_ltx_worker_button = gr.Button("Register selected workflow(s) on worker", variant="primary")
+                refresh_ltx_workers_button = gr.Button("Check workers / Refresh workflow files")
             with gr.Row():
                 ltx_remove_worker_id = gr.Number(value=None, precision=0, label="Worker ID to remove")
                 remove_ltx_worker_button = gr.Button("Remove worker")
@@ -3155,7 +3206,7 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
     check_ltx_colab_button.click(fn=check_colab_from_ui, inputs=[video_colab_url, video_colab_token], outputs=ltx_status)
     check_video_colab_button.click(fn=check_colab_from_ui, inputs=[video_colab_url, video_colab_token], outputs=video_colab_status)
 
-    generate_button.click(fn=start_generation, inputs=[extracted_text, book_type, book_name, part_number, author_name, reference_audio, reference_transcript, project_name, max_characters, tts_engine, voicestudio_voice, voicebox_profile, voicebox_language, voicebox_model_size, voicebox_engine, sarvam_speaker, sarvam_api_key, fish_reference_id, chatterbox_url, chatterbox_model_pack, chatterbox_language, gemini_api_key_audio, gemini_audio_model, gemini_voice_id, colab_url, colab_token, speech_speed, pause_duration, poetry_line_pause_duration, device_choice, seed, nfe_steps, create_mp3, ollama_model], outputs=[progress_status, final_audio, wav_download, mp3_download, audio_progress_bar], concurrency_limit=1, concurrency_id="generation")
+    generate_button.click(fn=start_generation, inputs=[extracted_text, section_preview, book_type, book_name, part_number, author_name, reference_audio, reference_transcript, project_name, max_characters, tts_engine, voicestudio_voice, voicebox_profile, voicebox_language, voicebox_model_size, voicebox_engine, sarvam_speaker, sarvam_api_key, fish_reference_id, chatterbox_url, chatterbox_model_pack, chatterbox_language, gemini_api_key_audio, gemini_audio_model, gemini_voice_id, colab_url, colab_token, speech_speed, pause_duration, poetry_line_pause_duration, device_choice, seed, nfe_steps, create_mp3, ollama_model], outputs=[progress_status, section_diagnostic, final_audio, wav_download, mp3_download, audio_progress_bar], concurrency_limit=1, concurrency_id="generation")
     pause_button.click(fn=request_pause, inputs=[], outputs=progress_status, concurrency_id="generation_controls")
     resume_button.click(fn=request_resume, inputs=[], outputs=progress_status, concurrency_id="generation_controls")
     stop_button.click(fn=request_stop, inputs=[], outputs=progress_status, concurrency_id="generation_controls")
@@ -3170,13 +3221,13 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
     generate_ltx_button.click(fn=start_remote_ltx_video_generation, inputs=[extracted_text, project_name, book_name, author_name, part_number, poet_image_state, video_colab_url, video_colab_token, ltx_mode, ltx_prompt, ltx_duration, ltx_fps, ltx_audio, burn_subtitles, output_resolution, subtitle_font, subtitle_font_size, max_clip_minutes], outputs=[ltx_status, ltx_preview, ltx_download], concurrency_limit=1, concurrency_id="video_generation")
     register_ltx_worker_button.click(
         fn=register_ltx_worker_from_ui,
-        inputs=[ltx_api_url, ltx_api_key],
-        outputs=[ltx_worker_action_status, ltx_workers_table, ltx23_workflow],
+        inputs=[ltx_api_url, ltx_api_key, ltx_registration_workflows],
+        outputs=[ltx_worker_action_status, ltx_workers_table, ltx_registration_workflows, ltx23_workflow],
     )
     refresh_ltx_workers_button.click(
         fn=refresh_ltx_workers_from_ui,
         inputs=[],
-        outputs=[ltx_worker_action_status, ltx_workers_table, ltx23_workflow],
+        outputs=[ltx_worker_action_status, ltx_workers_table, ltx_registration_workflows, ltx23_workflow],
     )
     remove_ltx_worker_button.click(
         fn=remove_ltx_worker_from_ui,
@@ -3187,7 +3238,7 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
         ltx_workers_timer.tick(
             fn=refresh_ltx_workers_from_ui,
             inputs=[],
-            outputs=[ltx_worker_action_status, ltx_workers_table, ltx23_workflow],
+            outputs=[ltx_worker_action_status, ltx_workers_table, ltx_registration_workflows, ltx23_workflow],
             show_progress="hidden",
         )
     generate_ltx23_button.click(

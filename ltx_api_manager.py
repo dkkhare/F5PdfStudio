@@ -162,10 +162,10 @@ def _workflow_candidates(directory: str | Path | None = None) -> list[Path]:
 
 
 def discover_workflows(directory: str | Path | None = None) -> list[dict[str, str]]:
-    """Return discovered workflow choices, using paths only internally."""
+    """Return every valid discovered workflow, identified by its relative path."""
+    root = Path(directory or os.getenv("LTX_WORKFLOW_DIR") or ROOT).expanduser().resolve()
     result = []
-    for path in _workflow_candidates(directory):
-        root = Path(os.getenv("LTX_WORKFLOW_DIR") or ROOT).expanduser().resolve()
+    for path in _workflow_candidates(root):
         result.append({"name": str(path.resolve().relative_to(root)), "path": str(path)})
     return result
 
@@ -199,20 +199,37 @@ def _register_one(base_url: str, api_key: str, path: str | Path) -> tuple[str, s
     return name, workflow_id, str(Path(path).resolve()), fingerprint
 
 
-def register_worker(base_url: str, api_key: str, *unused_workflow_paths: str | Path) -> str:
-    """Register every valid workflow JSON discovered in the workflow directory."""
+def register_worker(
+    base_url: str,
+    api_key: str,
+    selected_workflows: str | list[str] | tuple[str, ...] | None = None,
+) -> str:
+    """Register only the workflow(s) explicitly selected from current discovery results."""
     init_worker_db()
     base = _normalise_url(base_url)
     key = str(api_key or "").strip()
     if not key:
         raise ValueError("Enter the API key for this LTX API worker.")
-    candidates = _workflow_candidates()
-    if not candidates:
+
+    discovered = discover_workflows()
+    if not discovered:
         folder = os.getenv("LTX_WORKFLOW_DIR") or str(ROOT)
         raise FileNotFoundError(
             f"No valid ComfyUI API workflow JSON files were found under {folder}. "
             "Set LTX_WORKFLOW_DIR to the folder containing your workflow JSON files."
         )
+    selected = [selected_workflows] if isinstance(selected_workflows, str) else list(selected_workflows or [])
+    selected = list(dict.fromkeys(str(name).strip() for name in selected if str(name).strip()))
+    if not selected:
+        raise ValueError("Select at least one discovered workflow JSON before registering the worker.")
+    discovered_by_name = {item["name"]: Path(item["path"]) for item in discovered}
+    missing = [name for name in selected if name not in discovered_by_name]
+    if missing:
+        raise ValueError(
+            "These selected workflows are no longer present in the workflow folder. Refresh the list: "
+            + ", ".join(missing)
+        )
+    candidates = [discovered_by_name[name] for name in selected]
 
     with _worker_db_lock, closing(_connect()) as db:
         existing = db.execute(
