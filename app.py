@@ -2419,7 +2419,7 @@ def start_remote_ltx_video_generation(
             return generate_ltx_remote(
                 colab_url or DEFAULT_COLAB_URL, colab_token or '', prompt=prompt, image_path=image_copy,
                 audio_path=str(piece_audio) if piece_audio else '', mode=mode,
-                duration=float(seconds or ltx_duration or 5), fps=int(ltx23_fps or DEFAULT_VIDEO_FPS), output_path=out)
+                duration=float(seconds or ltx_duration or 5), fps=int(ltx_fps or DEFAULT_VIDEO_FPS), output_path=out)
 
         if mode != 'a2vid':
             return render(destination, None, float(ltx_duration or 5))
