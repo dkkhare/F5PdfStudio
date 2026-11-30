@@ -559,9 +559,12 @@ def finalize_section_video(
     info = probe_media(source)
     if not info["has_video"] or info["duration"] <= 0:
         raise RuntimeError(f"The engine output has no usable video: {source}")
-    use_external = bool(audio_path) and Path(str(audio_path)).is_file() and (mux_audio or not info["has_audio"])
-    audio_duration = probe_media(audio_path)["duration"] if use_external else 0.0
-    duration = audio_duration if use_external and audio_duration > 0 else info["duration"]
+    has_audio_file = bool(audio_path) and Path(str(audio_path)).is_file()
+    use_external = has_audio_file and (mux_audio or not info["has_audio"])
+    # Subtitle timing follows the supplied narration file whenever available,
+    # even when the video already contains its own audio stream.
+    audio_duration = probe_media(audio_path)["duration"] if has_audio_file else 0.0
+    duration = audio_duration if audio_duration > 0 else info["duration"]
     loop = use_external and info["duration"] + 0.05 < duration
 
     work = Path(str(work_dir)) if work_dir else destination.parent
