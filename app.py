@@ -3248,10 +3248,25 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
         outputs=[ltx_worker_action_status, ltx_workers_table],
     )
     if ltx_workers_timer is not None:
+        # The background health refresh must never write to the registration
+        # selector. Doing so can race with a user's selection and clear it
+        # immediately before Register is clicked.
+        def refresh_ltx_workers_timer_ui():
+            try:
+                message = check_ltx_api_workers()
+            except Exception as exc:
+                message = f"LTX API health check failed: {type(exc).__name__}: {exc}"
+            choices = list_ltx_api_workflows()
+            return (
+                message,
+                ltx_workers_markdown(),
+                _workflow_dropdown_update(choices, "Workflow JSON for video generation"),
+            )
+
         ltx_workers_timer.tick(
-            fn=refresh_ltx_workers_from_ui,
-            inputs=[ltx_registration_workflows],
-            outputs=[ltx_worker_action_status, ltx_workers_table, ltx_registration_workflows, ltx23_workflow],
+            fn=refresh_ltx_workers_timer_ui,
+            inputs=[],
+            outputs=[ltx_worker_action_status, ltx_workers_table, ltx23_workflow],
             show_progress="hidden",
         )
     generate_ltx23_button.click(
