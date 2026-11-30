@@ -725,35 +725,51 @@ def generate_ltx_api_video(
         audio_path=audio_file,
         video_path=video_file,
     )
-    fields = {
-        "workflow_id": worker["workflow_id"],
-        "inputs": json.dumps(inputs, ensure_ascii=False),
-        "file_bindings": json.dumps(bindings, ensure_ascii=False),
-        "timeout_seconds": str(int(timeout)),
+    # Map graph-derived node inputs to the gateway's documented flat override keys.
+    overrides: dict[str, Any] = {}
+    for node_id, node_inputs in inputs.items():
+        if isinstance(node_inputs, dict):
+            for input_name, value in node_inputs.items():
+                overrides[f"{node_id}.{input_name}"] = value
+
+    fields: dict[str, Any] = {
+        "workflow": str(worker["workflow_name"]),
+        "prompt": positive_prompt,
+        "negative_prompt": str(negative_prompt or ""),
+        "seed": str(chosen_seed),
+        "duration": str(float(max(0.1, min(600.0, float(duration))))),
+        "fps": str(int(max(1, min(120, int(fps))))),
+        "width": str(int(max(1, min(8192, int(width))))),
+        "height": str(int(max(1, min(8192, int(height))))),
+        "auto_size": "false",
+        "overrides": json.dumps(overrides, ensure_ascii=False),
+        "wait": "false",
+        "timeout": str(int(timeout)),
     }
 
     try:
         if on_status:
-            on_status(f"Submitting job to LTX API worker {worker_id}...")
+            on_status(f"Submitting generation to LTX API worker {worker_id}...")
         with ExitStack() as stack:
             files: dict[str, tuple[str, Any, str]] = {
                 "audio": (audio_file.name, stack.enter_context(audio_file.open("rb")), "application/octet-stream")
             }
             if image_file is not None:
                 files["image"] = (image_file.name, stack.enter_context(image_file.open("rb")), "application/octet-stream")
-            if video_file is not None:
-                files["video"] = (video_file.name, stack.enter_context(video_file.open("rb")), "application/octet-stream")
             response = requests.post(
-                f"{base}/jobs",
+                f"{base}/generate",
                 headers=_headers(key),
                 data=fields,
                 files=files,
                 timeout=(30, 900),
             )
         if not response.ok:
-            raise RuntimeError(f"LTX API worker {worker_id} submit HTTP {response.status_code}: {response.text[:4000]}")
+            raise RuntimeError(
+                f"LTX API worker {worker_id} submit POST /generate HTTP "
+                f"{response.status_code}: {response.text[:4000]}"
+            )
         submitted = response.json()
-        job_id = str(submitted.get("job_id") or "").strip()
+        job_id = str(submitted.get("job_id") or submitted.get("id") or "").strip()
         if not submitted.get("success", True) or not job_id:
             raise RuntimeError(f"LTX API worker {worker_id} did not return a valid job_id: {submitted}")
         _set_job(worker_id, job_id)
@@ -783,42 +799,18 @@ def generate_ltx_api_video(
                     f"{status_data.get('error') or status_data.get('detail') or status_data}"
                 )
             if last_status in {"completed", "complete", "succeeded", "success"}:
-                outputs_response = requests.get(
-                    f"{base}/jobs/{job_id}/outputs",
+                result_response = requests.get(
+                    f"{base}/jobs/{job_id}/result",
                     headers=_headers(key),
-                    timeout=60,
-                )
-                outputs_response.raise_for_status()
-                outputs_payload = outputs_response.json()
-                outputs = outputs_payload.get("outputs") or []
-                if isinstance(outputs, dict):
-                    outputs = [
-                        {"node_id": node_id, **(value if isinstance(value, dict) else {"value": value})}
-                        for node_id, value in outputs.items()
-                    ]
-                selected = next(
-                    (
-                        item for item in outputs
-                        if output_node_id and str(item.get("node_id") or item.get("node") or "") == output_node_id
-                    ),
-                    None,
-                )
-                if selected is None and outputs:
-                    selected = outputs[0]
-                download_url = (
-                    selected.get("download_url") if isinstance(selected, dict) else None
-                )
-                if not download_url:
-                    download_url = f"{base}/jobs/{job_id}/download"
-                download_response = requests.get(
-                    urljoin(f"{base}/", str(download_url)),
-                    headers=_headers(key),
+                    params={"download": "true"},
                     timeout=300,
                 )
-                download_response.raise_for_status()
-                if len(download_response.content) < 1000:
-                    raise RuntimeError("LTX API returned an empty or incomplete video.")
-                destination.write_bytes(download_response.content)
+                result_response.raise_for_status()
+                if len(result_response.content) < 1000:
+                    raise RuntimeError(
+                        "LTX API result endpoint returned an empty or incomplete video."
+                    )
+                destination.write_bytes(result_response.content)
                 if destination.stat().st_size < 1000:
                     raise RuntimeError("Downloaded LTX video is empty or incomplete.")
                 return str(destination.resolve())
