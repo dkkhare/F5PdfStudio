@@ -424,7 +424,7 @@ def _reserve_worker(workflow_name: str) -> dict[str, Any] | None:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
                 """
-                SELECT w.*, ww.workflow_id, ww.workflow_path, ww.workflow_hash
+                SELECT w.*, ww.workflow_id, ww.workflow_name, ww.workflow_path, ww.workflow_hash
                 FROM ltx_api_workers AS w
                 JOIN ltx_api_worker_workflows AS ww ON ww.worker_id=w.id
                 WHERE w.status='FREE' AND ww.workflow_name=?
