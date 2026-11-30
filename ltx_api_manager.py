@@ -18,7 +18,6 @@ from urllib.parse import urljoin
 
 import requests
 
-from video_config import DEFAULT_VIDEO_FPS, normalize_video_fps
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
@@ -695,59 +694,18 @@ def generate_ltx_api_video(
     destination = Path(output_path)
     destination.parent.mkdir(parents=True, exist_ok=True)
 
-    workflow_path = Path(worker["workflow_path"])
-    if not workflow_path.is_file():
-        raise FileNotFoundError(
-            f"Workflow file is no longer available: {workflow_path}. Re-register workers after adding or moving workflow JSON files."
-        )
-    import hashlib
-    current_hash = hashlib.sha256(workflow_path.read_bytes()).hexdigest()
-    if current_hash != worker["workflow_hash"]:
-        raise RuntimeError(
-            f"Workflow '{workflow_name}' changed after registration. Register the worker again to sync the updated JSON."
-        )
-    _, workflow_graph = _load_workflow(workflow_path)
-    chosen_seed = int(seed)
-    if chosen_seed < 0:
-        chosen_seed = secrets.randbelow(2**32 - 1)
-    positive_prompt = str(prompt or "").strip()
-    if str(extra_positive or "").strip():
-        positive_prompt = (positive_prompt + "\n" + str(extra_positive).strip()).strip()
-    inputs, bindings, output_node_id = _workflow_job_payload(
-        workflow_graph,
-        prompt=positive_prompt,
-        negative_prompt=str(negative_prompt or "").strip(),
-        duration=float(max(0.1, min(600.0, float(duration)))),
-        fps=normalize_video_fps(fps),
-        width=int(max(1, min(8192, int(width)))),
-        height=int(max(1, min(8192, int(height)))),
-        seed=chosen_seed,
-        cfg=float(max(0.0, min(100.0, float(cfg or 1.0)))),
-        image_path=image_file,
-        audio_path=audio_file,
-        video_path=video_file,
-    )
-    # Map graph-derived node inputs to the gateway's documented flat override keys.
-    overrides: dict[str, Any] = {}
-    for node_id, node_inputs in inputs.items():
-        if isinstance(node_inputs, dict):
-            for input_name, value in node_inputs.items():
-                overrides[f"{node_id}.{input_name}"] = value
-
+    # F5PdfStudio is an API client: the registered ComfyUI workflow owns
+    # all generation settings (FPS, frame count, duration, resolution, model,
+    # sampler, CFG, seed and node wiring). Do not inspect or rewrite its graph.
+    # The gateway accepts the registered workflow name plus optional prompt
+    # and the uploaded media files.
     fields: dict[str, Any] = {
         "workflow": str(worker["workflow_name"]),
-        "prompt": positive_prompt,
-        "negative_prompt": str(negative_prompt or ""),
-        "seed": str(chosen_seed),
-        "duration": str(float(max(0.1, min(600.0, float(duration))))),
-        "fps": str(normalize_video_fps(fps)),
-        "width": str(int(max(1, min(8192, int(width))))),
-        "height": str(int(max(1, min(8192, int(height))))),
-        "auto_size": "false",
-        "overrides": json.dumps(overrides, ensure_ascii=False),
         "wait": "false",
         "timeout": str(int(timeout)),
     }
+    if str(prompt or "").strip():
+        fields["prompt"] = str(prompt).strip()
 
     try:
         if on_status:
