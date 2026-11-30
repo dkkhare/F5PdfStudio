@@ -2464,7 +2464,31 @@ def _workflow_dropdown_update(choices, label, selected=None):
 
 def register_ltx_worker_from_ui(api_url, api_key, selected_workflows):
     try:
-        message = register_ltx_api_worker(api_url, api_key, selected_workflows)
+        # Gradio can submit an empty value for a multiselect even when its
+        # choices are populated (for example after a refresh/re-render). Treat
+        # an empty selection as "register all currently discovered workflows"
+        # so the user is not blocked by a stale/cleared selector.
+        choices = list_ltx_api_workflows()
+        selected = selected_workflows
+        if isinstance(selected, str):
+            selected = [selected] if selected.strip() else []
+        else:
+            selected = list(selected or [])
+        if not selected:
+            if not choices:
+                raise ValueError(
+                    "No valid ComfyUI API workflow JSON files were discovered. "
+                    "Check the workflow folder or set LTX_WORKFLOW_DIR, then click "
+                    "'Check workers / Refresh workflow files'."
+                )
+            selected = choices
+            message = (
+                "No individual workflow selection was received; registering all "
+                f"{len(choices)} discovered workflow(s).\\n"
+            )
+        else:
+            message = ""
+        message += register_ltx_api_worker(api_url, api_key, selected)
     except Exception as exc:
         message = f"LTX API workflow registration failed: {type(exc).__name__}: {exc}"
     choices = list_ltx_api_workflows()
@@ -3061,9 +3085,12 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
             with gr.Row():
                 ltx_api_url = gr.Textbox(label="LTX API URL", placeholder="https://your-kaggle-or-colab-tunnel")
                 ltx_api_key = gr.Textbox(label="LTX API Key", type="password")
+            _ltx_registration_choices = list_ltx_api_workflows()
             ltx_registration_workflows = gr.Dropdown(
-                choices=list_ltx_api_workflows(),
-                value=[],
+                choices=_ltx_registration_choices,
+                # Preselect discovered workflows so a first-time registration
+                # does not submit an empty multiselect by default.
+                value=_ltx_registration_choices,
                 multiselect=True,
                 label="Registration workflows (select one or more discovered JSON files)",
                 allow_custom_value=False,
