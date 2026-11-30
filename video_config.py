@@ -1,24 +1,30 @@
 """Central video frame-rate configuration for F5PdfStudio.
 
-Set F5PDF_VIDEO_FPS in the process environment to override the default.
-The worker API used by the current LTX workflow expects 25 FPS by default.
+Override the default with F5PDF_VIDEO_FPS=25 or F5PDF_VIDEO_FPS=50.
+The connected LTX worker accepts only these two frame rates.
 """
 from __future__ import annotations
 
 import os
 
+SUPPORTED_VIDEO_FPS = (25, 50)
 
-def _read_video_fps() -> int:
-    raw = os.getenv("F5PDF_VIDEO_FPS", "25").strip()
+
+def normalize_video_fps(value: object = None) -> int:
+    """Return a supported FPS, falling back to the configured default."""
+    raw = value if value not in (None, "") else os.getenv("F5PDF_VIDEO_FPS", "25")
     try:
-        value = int(raw)
+        fps = int(raw)
     except (TypeError, ValueError):
-        raise RuntimeError(
-            f"Invalid F5PDF_VIDEO_FPS={raw!r}; set it to a positive integer."
+        raise ValueError(
+            f"Invalid video FPS {raw!r}. Supported values: {', '.join(map(str, SUPPORTED_VIDEO_FPS))}."
         )
-    if value <= 0 or value > 120:
-        raise RuntimeError("F5PDF_VIDEO_FPS must be between 1 and 120.")
-    return value
+    if fps not in SUPPORTED_VIDEO_FPS:
+        raise ValueError(
+            f"Unsupported video FPS {fps}. The connected LTX worker accepts only "
+            f"{', '.join(map(str, SUPPORTED_VIDEO_FPS))} FPS."
+        )
+    return fps
 
 
-DEFAULT_VIDEO_FPS = _read_video_fps()
+DEFAULT_VIDEO_FPS = normalize_video_fps()
