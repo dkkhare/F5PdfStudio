@@ -1923,7 +1923,7 @@ def _remote_video_sections(
     clear_video_control_flags()
     result = pipeline.run_video_stage(
         engine=str(engine), project_dir=project_dir, sections=sections, generator=call, settings=dict(settings),
-        require_audio=require_audio, mux_audio=mux_audio, burn=bool(burn), width=width, height=height, fps=normalize_video_fps(ltx_fps),
+        require_audio=require_audio, mux_audio=mux_audio, burn=bool(burn),
         font_name=str(font_name or "Nirmala UI"), font_size=int(font_size or 28), poetry=_is_poetry(project_dir),
         max_clip_seconds=float(max_clip_minutes or 10) * 60.0,
         control_check=lambda: _wait_for_video_controls(None), is_paused=_video_pause_event.is_set,
