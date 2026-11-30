@@ -962,16 +962,16 @@ def run_video_stage(
     # This is independent of video generation, so a failed/stopped video job
     # cannot prevent the user from receiving the correctly grouped subtitles.
     subtitle_file: Optional[str] = None
-    if poetry and all(audio_files):
+    if burn and all(audio_files):
         audio_entries = []
         for audio_file in audio_files:
             audio_duration = float(probe_media(audio_file)["duration"] or 0.0)
             if audio_duration <= 0:
-                raise RuntimeError(f"Cannot create audio-timed poetry subtitles: invalid audio duration for {audio_file}")
+                raise RuntimeError(f"Cannot create audio-timed subtitles: invalid audio duration for {audio_file}")
             audio_entries.append({"duration": audio_duration})
         subtitle_file = write_project_srt(
             directory, sections, audio_entries, prefix_for(directory),
-            font_size, width, height, True,
+            font_size, width, height, poetry,
         )
 
     video_dir = video_directory(directory)
