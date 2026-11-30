@@ -1937,7 +1937,15 @@ def _video_outputs(result):
     """(preview, downloads) for the Gradio components: the combined clips, or the finished sections."""
     clips = [c["path"] for c in result.get("final_clips") or []]
     downloads = clips or list(result.get("section_videos") or [])
-    preview = clips[0] if clips else (downloads[-1] if downloads else None)
+    # Remote video tabs use a multi-file download component. Include the SRT
+    # alongside the MP4 outputs so the generated subtitle file is actually
+    # downloadable for every video engine, not merely mentioned in status.
+    subtitle_file = result.get("subtitle_file")
+    if subtitle_file and Path(str(subtitle_file)).is_file():
+        downloads = [*downloads, str(subtitle_file)]
+    preview = clips[0] if clips else (
+        next((path for path in downloads if str(path).lower().endswith(".mp4")), None)
+    )
     return preview, (downloads or None)
 
 
