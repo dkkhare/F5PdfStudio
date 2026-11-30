@@ -593,7 +593,11 @@ def finalize_section_video(
             )
             filters.append(f"subtitles=filename='{srt_file.name}':force_style='{style}'")
         else:
-            warnings.append("This FFmpeg build has no subtitles/libass filter; the text was not burned.")
+            raise RuntimeError(
+                "Subtitle burn-in is required, but this FFmpeg build does not provide the "
+                "'subtitles' (libass) filter. Install/use an FFmpeg build with libass enabled; "
+                "the video was not exported without its text."
+            )
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_name(destination.stem + ".tmp.mp4")
@@ -951,6 +955,9 @@ def run_video_stage(
     work_dir.mkdir(parents=True, exist_ok=True)
     checkpoint_file = video_dir / f"video_checkpoint_{safe_stem(engine, 'engine')}.json"
     compat_file = video_dir / "video_checkpoint.json"
+    # Poetry video output always requires burned-in text; do not let a stale
+    # unchecked UI value silently produce an uncaptioned MP4.
+    burn = bool(burn or poetry)
     settings = dict(settings)
     settings.update({"burn": bool(burn), "width": int(width), "height": int(height), "font": font_name,
                      "font_size": int(font_size), "mux_audio": bool(mux_audio)})
