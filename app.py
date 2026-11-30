@@ -17,6 +17,7 @@ from pathlib import Path
 import gradio as gr
 
 import pipeline_service as pipeline
+from video_config import DEFAULT_VIDEO_FPS
 
 from document_service import (
     extract_document as extract_document_content,
@@ -248,7 +249,7 @@ def open_selected_project(selection):
         state.get("subtitle_font", "Nirmala UI"), int(state.get("subtitle_font_size", 28)), state.get("video_transition", "Crossfade"), float(state.get("video_transition_duration", 0.4)),
         "Ready", state.get("wan_checkpoint", ""), state.get("wan_task", "t2v-A14B"), state.get("wan_prompt", ""), state.get("wan_status", ""),
         state.get("wan_size", "480*832"), int(state.get("wan_frame_num", 17)), int(state.get("wan_steps", 8)), int(state.get("wan_seed", -1)), int(state.get("wan_audio_section", 1)),
-        state.get("ltx_status", "Ready"), state.get("ltx_mode", "t2v_i2v_single"), state.get("ltx_prompt", ""), float(state.get("ltx_duration", 5.0)), 25,
+        state.get("ltx_status", "Ready"), state.get("ltx_mode", "t2v_i2v_single"), state.get("ltx_prompt", ""), float(state.get("ltx_duration", 5.0)), DEFAULT_VIDEO_FPS,
     )
 
 
@@ -277,7 +278,7 @@ def persist_project_tabs(
         "video_transition_duration": float(video_transition_duration), "wan_checkpoint": str(wan_checkpoint or ""), "wan_task": str(wan_task or "t2v-A14B"),
         "wan_prompt": str(wan_prompt or ""), "wan_size": str(wan_size or "480*832"), "wan_frame_num": int(wan_frame_num), "wan_steps": int(wan_steps),
         "wan_seed": int(wan_seed), "wan_audio_section": int(wan_audio_section), "ltx_mode": str(ltx_mode or "t2v_i2v_single"), "ltx_prompt": str(ltx_prompt or ""),
-        "ltx_duration": float(ltx_duration), "ltx_fps": 25,
+        "ltx_duration": float(ltx_duration), "ltx_fps": int(ltx_fps or DEFAULT_VIDEO_FPS),
     }
     if str(output_directory or "").strip():
         project_directory = Path(str(output_directory)).expanduser().resolve()
@@ -1922,7 +1923,7 @@ def _remote_video_sections(
     clear_video_control_flags()
     result = pipeline.run_video_stage(
         engine=str(engine), project_dir=project_dir, sections=sections, generator=call, settings=dict(settings),
-        require_audio=require_audio, mux_audio=mux_audio, burn=bool(burn), width=width, height=height, fps=25,
+        require_audio=require_audio, mux_audio=mux_audio, burn=bool(burn), width=width, height=height, fps=int(ltx_fps or DEFAULT_VIDEO_FPS),
         font_name=str(font_name or "Nirmala UI"), font_size=int(font_size or 28), poetry=_is_poetry(project_dir),
         max_clip_seconds=float(max_clip_minutes or 10) * 60.0,
         control_check=lambda: _wait_for_video_controls(None), is_paused=_video_pause_event.is_set,
@@ -2405,7 +2406,7 @@ def start_remote_ltx_video_generation(
         unload_ollama_model('')
     except Exception:
         pass
-    settings = {'mode': mode, 'duration': float(ltx_duration or 5), 'fps': 25,
+    settings = {'mode': mode, 'duration': float(ltx_duration or 5), 'fps': int(ltx_fps or DEFAULT_VIDEO_FPS),
                 'prompt': str(ltx_prompt or ''), 'image': image_copy, 'audio_input': str(ltx_audio or '')}
     base_prompt = str(ltx_prompt or '').strip()
     piece_limit = max(2.0, float(ltx_duration or 5)) if mode == 'a2vid' else None
@@ -2418,7 +2419,7 @@ def start_remote_ltx_video_generation(
             return generate_ltx_remote(
                 colab_url or DEFAULT_COLAB_URL, colab_token or '', prompt=prompt, image_path=image_copy,
                 audio_path=str(piece_audio) if piece_audio else '', mode=mode,
-                duration=float(seconds or ltx_duration or 5), fps=25, output_path=out)
+                duration=float(seconds or ltx_duration or 5), fps=int(ltx23_fps or DEFAULT_VIDEO_FPS), output_path=out)
 
         if mode != 'a2vid':
             return render(destination, None, float(ltx_duration or 5))
@@ -2587,7 +2588,7 @@ def start_remote_ltx23_video_generation(
         "extra_negative": str(ltx23_extra_negative or "").strip(),
         "cfg": float(ltx23_cfg or 1.0),
         "max_seconds_per_render": max_piece,
-        "fps": 25,
+        "fps": int(ltx23_fps or DEFAULT_VIDEO_FPS),
         "width": int(ltx23_width or 1280),
         "height": int(ltx23_height or 720),
         "seed": int(ltx23_seed if ltx23_seed is not None else -1),
@@ -3058,7 +3059,7 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
             with gr.Row():
                 ltx_mode = gr.Dropdown(choices=[("Text-to-video", "t2v"), ("Image-to-video", "t2v_i2v_single"), ("Image + generated audio → video (A2Vid)", "a2vid")], value="t2v_i2v_single", label="LTX-2.5 mode")
                 ltx_duration = gr.Slider(1, 10, value=5, step=1, label="Duration (seconds)")
-                ltx_fps = gr.Dropdown(choices=[25], value=25, label="FPS", interactive=False)
+                ltx_fps = gr.Dropdown(choices=[DEFAULT_VIDEO_FPS], value=DEFAULT_VIDEO_FPS, label="FPS (configured)", interactive=False)
             ltx_prompt = gr.Textbox(label="LTX-2.5 prompt", lines=6)
             ltx_audio = gr.Audio(label="Optional fallback audio for A2Vid (section audio from Tab 4 is used automatically)", type="filepath")
             gr.Markdown("LTX-2.5 A2Vid is the audio-conditioned path for exact image + supplied-audio workflows; the Colab server preserves the supplied waveform in the output.")
