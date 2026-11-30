@@ -477,17 +477,23 @@ def paginate_text(text: str, max_chars: int = 36, max_lines: int = 3, preserve_l
     """
     raw = str(text or "").replace("\r", "")
     if preserve_lines:
-        lines: list[str] = []
-        for line in raw.split("\n"):
-            line = re.sub(r"[ \t]+", " ", line).strip()
-            if line:
-                lines.extend(_wrap_words(line, max_chars) or [line])
-        limit = max(max_lines, 6) if len(lines) <= 6 else max_lines
-    else:
-        flat = re.sub(r"\s+", " ", raw).strip()
-        lines = _wrap_words(flat, max_chars)
-        limit = max_lines
-    pages = ["\n".join(lines[i:i + limit]) for i in range(0, len(lines), limit)]
+        # Poetry is grouped by four source lines. Wrapping is visual only:
+        # a long poetic line stays in its original four-line subtitle group.
+        source_lines = [
+            re.sub(r"[ \t]+", " ", line).strip()
+            for line in raw.split("\n")
+        ]
+        source_lines = [line for line in source_lines if line]
+        pages = []
+        for index in range(0, len(source_lines), 4):
+            wrapped_group = []
+            for poetic_line in source_lines[index:index + 4]:
+                wrapped_group.extend(_wrap_words(poetic_line, max_chars) or [poetic_line])
+            pages.append("\n".join(wrapped_group))
+        return [page for page in pages if page.strip()]
+    flat = re.sub(r"\s+", " ", raw).strip()
+    lines = _wrap_words(flat, max_chars)
+    pages = ["\n".join(lines[i:i + max_lines]) for i in range(0, len(lines), max_lines)]
     return [page for page in pages if page.strip()]
 
 
@@ -580,7 +586,7 @@ def finalize_section_video(
             style = (
                 f"FontName={font_name},FontSize={int(font_size)},"
                 "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
-                "BorderStyle=1,Outline=2,Shadow=1,Alignment=2,MarginV=42"
+                f"BorderStyle=1,Outline=2,Shadow=1,Alignment=5,MarginL={int(width / 2)},MarginR=0,MarginV=0"
             )
             filters.append(f"subtitles=filename='{srt_file.name}':force_style='{style}'")
         else:
