@@ -958,6 +958,15 @@ def generate_audiobook(
         checkpoint = destination / f"generation_checkpoint_{provider_engine}.json"
 
     previous = _checkpoint_data(checkpoint) if resume else {}
+    legacy_checkpoint = False
+    # Older releases wrote progress to generation_checkpoint.json. When the
+    # new per-engine checkpoint does not exist yet, migrate that resume state
+    # in memory so a project upgrade does not regenerate completed sections.
+    if resume and not previous and not checkpoint.exists():
+        legacy_path = destination / "generation_checkpoint.json"
+        if legacy_path.is_file():
+            previous = _checkpoint_data(legacy_path)
+            legacy_checkpoint = bool(previous)
     previous_engine = str(previous.get("provider_engine") or provider_engine).strip().lower()
     previous_voice = str(previous.get("provider_voice") or "").strip().lower()
     if provider_engine == "f5tts":
@@ -970,7 +979,12 @@ def generate_audiobook(
         current_voice = f"{chatterbox_model_pack}|{chatterbox_language}|{ref_path}"
     elif provider_engine == "gemini":
         current_voice = f"{gemini_model}|{gemini_voice_id}"
-    if previous and (previous_engine != provider_engine or previous_voice != current_voice.lower()):
+    # Legacy checkpoints may not contain engine/voice metadata. Accept their
+    # completed section numbers only when the exact section fingerprint matches;
+    # otherwise old audio could be attached to edited text.
+    if previous and not legacy_checkpoint and (
+        previous_engine != provider_engine or previous_voice != current_voice.lower()
+    ):
         previous = {}
     if previous and str(previous.get("sections_fingerprint") or "") != sections_fingerprint:
         previous = {}
