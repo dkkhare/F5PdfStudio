@@ -905,7 +905,7 @@ def run_video_stage(
     burn: bool = True,
     width: int = 1920,
     height: int = 1080,
-    fps: int = 25,
+    fps: int = DEFAULT_VIDEO_FPS,
     font_name: str = "Nirmala UI",
     font_size: int = 28,
     poetry: bool = False,
