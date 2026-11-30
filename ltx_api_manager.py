@@ -181,22 +181,29 @@ def _register_one(base_url: str, api_key: str, path: str | Path) -> tuple[str, s
     raw = Path(path).read_bytes()
     import hashlib
     fingerprint = hashlib.sha256(raw).hexdigest()
-    response = requests.post(
-        f"{base_url}/register_workflow",
-        headers={**_headers(api_key), "Content-Type": "application/json"},
-        json={"name": name, "workflow": workflow, "overwrite": True},
-        timeout=120,
-    )
+
+    # The worker OpenAPI contract defines /register_workflow_file as a
+    # multipart upload with a required "file" field and optional "name".
+    with Path(path).open("rb") as workflow_file:
+        response = requests.post(
+            f"{base_url}/register_workflow_file",
+            headers=_headers(api_key),
+            data={"name": name},
+            files={"file": (Path(path).name, workflow_file, "application/json")},
+            timeout=120,
+        )
     if not response.ok:
         raise RuntimeError(
-            f"Workflow registration failed for {name} (HTTP {response.status_code}): "
+            f"Workflow file registration failed for {name} "
+            f"(POST /register_workflow_file, HTTP {response.status_code}): "
             f"{response.text[:2000]}"
         )
     try:
         body = response.json()
     except ValueError:
         body = {}
-    # Worker API versions may return workflow_id, id, or only success/name.
+    if not isinstance(body, dict):
+        body = {}
     workflow_id = str(
         body.get("workflow_id") or body.get("id") or body.get("name") or name
     ).strip()
