@@ -112,7 +112,7 @@ def split_for_tts(
         def ensure_line_pause(value: str) -> str:
             """Add sentence-ending punctuation so TTS pauses between lines."""
             value = value.strip()
-            if value and not re.search(r"[.!?।॥…]$", value):
+            if value and not re.search(r"[,.!?।॥…]$", value):
                 value += "."
             return value
 
