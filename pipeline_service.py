@@ -10,12 +10,15 @@ One place for the rules that every tab must follow:
 * stage status    -> ``pipeline_status.json`` updated after every section / stage
 * pause / stop    -> take effect only between units of work (a finished section) and the next
                      run resumes from the checkpoint
-* video finishing -> the text of a section is burned on the whole section video, then the
-                     section videos are combined into clips of at most N minutes without
-                     ever cutting a section
+* video finishing -> the text of a section is burned on the whole section video in a
+                     background thread while the next remote API call starts immediately,
+                     then the section videos are combined into clips of at most N minutes
+                     without ever cutting a section
 """
 from __future__ import annotations
 
+import concurrent.futures
+import os
 import hashlib
 import json
 import re
@@ -23,6 +26,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
@@ -30,6 +34,19 @@ from video_config import DEFAULT_VIDEO_FPS
 
 DEFAULT_MAX_CLIP_SECONDS = 600          # 10 minutes
 SECTION_DIGITS = 3
+SHORT_AUDIO_MAX_SECONDS = 5.0
+SHORT_AUDIO_LEAD_SECONDS = 2.0
+SHORT_AUDIO_TAIL_SECONDS = 2.0
+
+# 4K target canvas & 1080p reference metrics matching burn.py
+TARGET_4K_WIDTH = 3840
+TARGET_4K_HEIGHT = 2160
+REF_BASE_WIDTH = 1920.0
+REF_BASE_HEIGHT = 1080.0
+LOGO_SIZE_PX = 100          # 100px at 1080p -> 200px at 4K (top-center)
+LOGO_TOP_MARGIN = 20        # 20px top margin at 1080p -> 40px at 4K
+TOP_LABEL_MARGIN = 20       # 20px side/bottom margin at 1080p -> 40px at 4K
+SUB_BOTTOM_MARGIN = 216     # Fixed 216px bottom margin (scaled at 4K) on last line, growing upward
 
 STAGES = [
     ("extract", "1. Extract text"),
@@ -41,8 +58,6 @@ STAGES = [
 ]
 STAGE_STATES = ("not started", "running", "paused", "stopped", "completed", "failed")
 
-
-# =============================================================== file naming
 _ILLEGAL = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
@@ -86,17 +101,25 @@ def _atomic_json(path: Path, value: dict) -> None:
     temporary.replace(path)
 
 
-def project_identity(project_dir: Any) -> tuple[str, str]:
-    """Return ``(book_name, part_number)`` of a project folder."""
+def project_meta(project_dir: Any) -> tuple[str, str, str]:
+    """Return ``(book_name, part_number, author_name)`` of a project folder."""
     directory = Path(str(project_dir)).expanduser()
     meta = _read_json(directory / "project.json")
-    book = str(meta.get("book_name") or "").strip()
-    part = str(meta.get("part_number") or "").strip()
+    state = _read_json(directory / "project_state.json")
+    book = str(meta.get("book_name") or state.get("book_name") or "").strip()
+    part = str(meta.get("part_number") or state.get("part_number") or "").strip()
+    author = str(meta.get("author_name") or state.get("author_name") or "").strip()
     if not part:
         match = re.match(r"Part_(.+)$", directory.name)
         part = match.group(1) if match else "1"
     if not book:
         book = directory.parent.name if directory.name.startswith("Part_") else directory.name
+    return book, part, author
+
+
+def project_identity(project_dir: Any) -> tuple[str, str]:
+    """Return ``(book_name, part_number)`` of a project folder."""
+    book, part, _author = project_meta(project_dir)
     return book, part
 
 
@@ -105,7 +128,6 @@ def prefix_for(project_dir: Any) -> str:
     return project_prefix(book, part)
 
 
-# ------------------------------------------------------------------ audio files
 def audio_directory(project_dir: Any) -> Path:
     directory = Path(str(project_dir)).expanduser() / "sections"
     directory.mkdir(parents=True, exist_ok=True)
@@ -121,7 +143,6 @@ _LEGACY_AUDIO = re.compile(r"^section_(\d+)(\..+)$", re.I)
 
 
 def migrate_legacy_audio(project_dir: Any) -> int:
-    """Rename ``section_0001.wav`` (and sidecar files) to ``<book>_<part>_001.wav``."""
     directory = Path(str(project_dir)).expanduser() / "sections"
     if not directory.is_dir():
         return 0
@@ -143,13 +164,11 @@ def migrate_legacy_audio(project_dir: Any) -> int:
 
 
 def find_audio_section(project_dir: Any, index: int) -> Optional[Path]:
-    """Return the section WAV (new name first, legacy name migrated) or ``None``."""
     root = Path(str(project_dir)).expanduser()
     migrate_legacy_audio(root)
     wanted = audio_section_path(root, index)
     if wanted.is_file():
         return wanted
-    # A project root that only contains Part_* folders (older layout).
     for sibling in sorted(root.glob("Part_*"), key=lambda p: p.stat().st_mtime, reverse=True):
         if sibling.is_dir():
             migrate_legacy_audio(sibling)
@@ -159,7 +178,6 @@ def find_audio_section(project_dir: Any, index: int) -> Optional[Path]:
     return None
 
 
-# ------------------------------------------------------------------ video files
 def video_directory(project_dir: Any) -> Path:
     directory = Path(str(project_dir)).expanduser() / "video"
     directory.mkdir(parents=True, exist_ok=True)
@@ -177,11 +195,7 @@ def video_section_path(project_dir: Any, index: int) -> Path:
     return video_section_directory(project_dir) / f"{section_stem(book, part, index)}.mp4"
 
 
-# ======================================================= canonical sections
 def _fingerprint(text: str, book_type: str, max_characters: int) -> str:
-    # Bump this version whenever sectioning rules change. This invalidates
-    # cached sections produced by older splitters, even when text/settings
-    # are otherwise identical.
     splitter_version = "text-editor-shared-chapter-split-v5-poetry-four-lines"
     payload = f"{splitter_version}|{book_type}|{int(max_characters)}|{text}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -194,7 +208,6 @@ def get_canonical_sections(
     max_characters: int,
     splitter: Callable[..., list[str]],
 ) -> list[str]:
-    """Divide the text once; audio, video and burned text all use the same sections."""
     directory = Path(str(project_dir)).expanduser()
     fingerprint = _fingerprint(text, str(book_type), int(max_characters))
     stored = _read_json(directory / "sections.json")
@@ -214,7 +227,6 @@ def get_canonical_sections(
 
 
 def load_matching_sections(project_dir: Any, text: str) -> Optional[list[str]]:
-    """Sections stored for exactly this text (whatever splitter settings made them)."""
     stored = _read_json(Path(str(project_dir)).expanduser() / "sections.json")
     if (stored.get("text_hash") == hashlib.sha256(text.encode("utf-8")).hexdigest()
             and isinstance(stored.get("sections"), list) and stored["sections"]):
@@ -222,7 +234,6 @@ def load_matching_sections(project_dir: Any, text: str) -> Optional[list[str]]:
     return None
 
 
-# =============================================================== stage status
 _status_lock = threading.RLock()
 
 
@@ -245,7 +256,6 @@ def update_stage(
     message: str = "",
     **extra: Any,
 ) -> dict:
-    """Persist the status of one pipeline stage. Called after every section."""
     if not str(project_dir or "").strip():
         return {}
     directory = Path(str(project_dir)).expanduser()
@@ -271,7 +281,7 @@ def update_stage(
         data["updated"] = entry["updated"]
         data["last_stage"] = stage
         _atomic_json(pipeline_file(directory), data)
-    try:  # mirror a one-line summary into project_state.json
+    try:
         from project_service import save_project_state
         save_project_state(directory, {"pipeline_summary": format_pipeline_status(directory, short=True)})
     except Exception:
@@ -302,14 +312,11 @@ def format_pipeline_status(project_dir: Any, short: bool = False) -> str:
     return text
 
 
-# ================================================================ controls
 class StageStopped(RuntimeError):
     """Raised when Stop was requested; raised only between units of work."""
 
 
 class StageControl:
-    """Pause / resume / stop flags for text stages (extract, correct, Gemini)."""
-
     def __init__(self, name: str):
         self.name = name
         self._pause = threading.Event()
@@ -339,7 +346,6 @@ class StageControl:
         return self._stop.is_set()
 
     def checkpoint(self, notify: Optional[Callable[[str], None]] = None) -> None:
-        """Call between units of work: blocks while paused, raises when stopped."""
         if self._stop.is_set():
             raise StageStopped(f"{self.name} stopped by user.")
         announced = False
@@ -364,7 +370,6 @@ def get_control(name: str) -> StageControl:
     return _CONTROLS[name]
 
 
-# ============================================================ media helpers
 def _ffmpeg() -> str:
     try:
         from video_service import locate_ffmpeg
@@ -394,7 +399,6 @@ def _ffprobe() -> str:
 
 
 def probe_media(path: Any) -> dict:
-    """Duration, size, fps and whether the file has audio/video streams."""
     completed = subprocess.run(
         [_ffprobe(), "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)],
         capture_output=True, encoding="utf-8", errors="replace", timeout=120,
@@ -436,13 +440,12 @@ def ffmpeg_has_subtitles() -> bool:
     if _subtitles_ok is None:
         try:
             completed = subprocess.run([_ffmpeg(), "-hide_banner", "-filters"], capture_output=True, encoding="utf-8", errors="replace", timeout=30)
-            _subtitles_ok = bool(re.search(r"\bsubtitles\b", completed.stdout + completed.stderr))
+            _subtitles_ok = bool(re.search(r"\bass\b", completed.stdout + completed.stderr))
         except Exception:
             _subtitles_ok = False
     return bool(_subtitles_ok)
 
 
-# ----------------------------------------------------------- text paging
 def _wrap_words(text: str, max_chars: int) -> list[str]:
     words = text.split()
     lines: list[str] = []
@@ -460,57 +463,48 @@ def _wrap_words(text: str, max_chars: int) -> list[str]:
 
 
 def layout_for(width: int, height: int, font_size: int) -> tuple[int, int]:
-    """Characters per line and lines per page that fit the frame at ``font_size``.
-
-    ffmpeg renders SRT text at ``font_size`` / 288 of the frame height.
-    """
     pixel_size = max(8.0, float(font_size) * float(height) / 288.0)
     chars = int(max(14, min(70, (float(width) * 0.92) / (pixel_size * 0.66))))
-    lines = int(max(2, min(6, (float(height) * 0.42) / (pixel_size * 1.25))))
+    lines = int(max(2, min(8, (float(height) * 0.45) / (pixel_size * 1.25))))
     return chars, lines
 
 
 def _poetry_source_lines(text: str) -> list[str]:
-    """Reconstruct poetic lines from text that may be visually wrapped.
-
-    The poetry workflow requires every original poetic line to end with a
-    comma or full stop. Therefore punctuation, not editor/OCR newline wrapping,
-    is the reliable line boundary: accumulate wrapped fragments until a
-    comma/full stop is reached, then start the next poetic line.
-    """
     raw_lines = [
         re.sub(r"[ \t]+", " ", line).strip()
         for line in str(text or "").replace("\r", "").split("\n")
+        if line.strip()
     ]
     recovered: list[str] = []
     pending = ""
-    for fragment in raw_lines:
-        if not fragment:
-            continue
-        fragment = re.sub(r"\s+([,.;!?।])", r"\1", fragment).strip()
-        pending = f"{pending} {fragment}".strip() if pending else fragment
-        # A comma or full stop marks the end of a poetic line. Ignore other
-        # punctuation because it may occur inside a line.
-        if pending.endswith((",", ".")):
-            recovered.append(pending)
-            pending = ""
+    for raw in raw_lines:
+        cleaned = re.sub(r"\s+([,.;!?।])", r"\1", raw).strip()
+        cleaned = re.sub(r",\.", ",", cleaned)
+        parts = [p.strip() for p in re.split(r"(?<=[,.])\s+", cleaned) if p.strip()]
+        for part in parts:
+            chunk = f"{pending} {part}".strip() if pending else part
+            if chunk.endswith((",", ".")):
+                recovered.append(chunk)
+                pending = ""
+            else:
+                pending = chunk
     if pending:
-        recovered.append(pending.rstrip(" ,;।") + ".")
+        if pending.endswith("।"):
+            pending = pending[:-1].rstrip() + "."
+        elif not pending.endswith((",", ".")):
+            pending = pending.rstrip(" ;:!?") + "."
+        recovered.append(pending)
     return recovered
 
 
-def paginate_text(text: str, max_chars: int = 36, max_lines: int = 3, preserve_lines: bool = False) -> list[str]:
-    """Split section text into subtitle pages; poetry is exactly four source lines per page."""
+def paginate_text(text: str, max_chars: int = 36, max_lines: int = 4, preserve_lines: bool = False) -> list[str]:
     raw = str(text or "").replace("\r", "")
     if preserve_lines:
         source_lines = _poetry_source_lines(raw)
-        pages = []
-        for index in range(0, len(source_lines), 4):
-            group = source_lines[index:index + 4]
-            wrapped_group = []
-            for poetic_line in group:
-                wrapped_group.extend(_wrap_words(poetic_line, max_chars) or [poetic_line])
-            pages.append("\n".join(wrapped_group))
+        pages = [
+            "\n".join(source_lines[index:index + 4])
+            for index in range(0, len(source_lines), 4)
+        ]
         return [page for page in pages if page.strip()]
     flat = re.sub(r"\s+", " ", raw).strip()
     lines = _wrap_words(flat, max_chars)
@@ -527,8 +521,6 @@ def _srt_time(seconds: float) -> str:
 
 
 def page_timings(pages: list[str], duration: float) -> list[tuple[float, float]]:
-    """Each page is shown for a share of the clip proportional to its length; together
-    the pages cover the entire section video."""
     weights = [max(1, len(re.sub(r"\s+", "", page))) for page in pages]
     total = float(sum(weights)) or 1.0
     cursor = 0.0
@@ -549,7 +541,900 @@ def write_srt(pages: list[str], duration: float, path: Path, offset: float = 0.0
     return first_number + len(blocks)
 
 
-# ----------------------------------------------- finishing one section video
+def _strip_trailing_period_per_line(text: str) -> str:
+    lines = []
+    for line in str(text or "").replace("\r", "").split("\n"):
+        cleaned = re.sub(r"[ \t]+", " ", line).strip()
+        if cleaned:
+            cleaned = re.sub(r"[.।]+$", "", cleaned).strip()
+            lines.append(cleaned)
+    return "\n".join(lines)
+
+
+def _compute_bottom_anchored_margin_v(
+    num_lines: int,
+    fontsize: float,
+    outline: float,
+    shadow: float,
+    bottom_margin: float,
+) -> int:
+    """Return ASS MarginV equal to ``bottom_margin`` so the bottom edge of the last line
+    sits at ``bottom_margin`` above the bottom edge while earlier lines grow upward."""
+    return max(0, int(round(float(bottom_margin))))
+
+
+def _srt_to_ass(
+    srt_path: Path,
+    ass_path: Path,
+    width: int,
+    height: int,
+    *,
+    font_name: str = "Nirmala UI",
+    font_size: int = 100,
+    poetry: bool = False,
+    poetry_mode: bool = False,
+    **kwargs: Any,
+) -> Path:
+    """Convert SRT cues into an ASS script anchored at SUB_BOTTOM_MARGIN (scaled) from bottom, growing upward."""
+    raw_srt = Path(srt_path).read_text(encoding="utf-8-sig")
+    blocks = [b.strip() for b in re.split(r"\r?\n\s*\r?\n", raw_srt) if b.strip()]
+
+    w = int(width)
+    h = int(height)
+    sy = h / REF_BASE_HEIGHT
+    s_min = min(w / REF_BASE_WIDTH, sy)
+    fs = int(round(float(font_size if int(font_size) > 0 else 100) * (s_min if max(w, h) >= 2000 else 1.0)))
+    fs = max(18, fs)
+    bottom_margin = max(0, int(round(SUB_BOTTOM_MARGIN * sy)))
+    margin_l = max(24, int(round(58.0 * (w / REF_BASE_WIDTH))))
+    margin_r = max(48, int(round((w * 0.50) + (58.0 * (w / REF_BASE_WIDTH)))))
+    outline_px = max(2.0, 4.0 * s_min)
+    shadow_px = max(1.0, 2.0 * s_min)
+
+    events: list[str] = []
+    max_lines = 4
+    for block in blocks:
+        lines_b = [ln.strip() for ln in block.splitlines() if ln.strip()]
+        time_line = next((ln for ln in lines_b if "-->" in ln), None)
+        if not time_line:
+            continue
+        t_idx = lines_b.index(time_line)
+        text_lines = lines_b[t_idx + 1:]
+        if not text_lines:
+            continue
+        if len(text_lines) > max_lines:
+            max_lines = len(text_lines)
+        start_str, end_str = [part.strip() for part in time_line.split("-->", 1)]
+
+        def to_ass_ts(ts: str) -> str:
+            ts = ts.replace(",", ".")
+            hh, mm, rest = ts.split(":")
+            sec, ms = rest.split(".")
+            cs = min(99, int(round(int(ms) / 10.0)))
+            return f"{int(hh)}:{int(mm):02d}:{int(sec):02d}.{cs:02d}"
+
+        cue_mv = _compute_bottom_anchored_margin_v(len(text_lines), fs, outline_px, shadow_px, bottom_margin)
+        ass_text = r"\N".join(text_lines)
+        events.append(f"Dialogue: 0,{to_ass_ts(start_str)},{to_ass_ts(end_str)},Default,,0,0,{cue_mv},,{ass_text}")
+
+    default_mv = _compute_bottom_anchored_margin_v(max_lines, fs, outline_px, shadow_px, bottom_margin)
+    ass_content = (
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        f"PlayResX: {w}\n"
+        f"PlayResY: {h}\n"
+        "WrapStyle: 2\n"
+        "ScaledBorderAndShadow: yes\n\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
+        "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        f"Style: Default,{font_name},{fs},&H00FFFFFF,&H000000FF,&H00000000,&H00000000,"
+        f"0,0,0,0,100,100,0,0,1,{int(round(outline_px))},{int(round(shadow_px))},1,{margin_l},{margin_r},{default_mv},1\n\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        + "\n".join(events) + "\n"
+    )
+    ass_path = Path(ass_path)
+    ass_path.parent.mkdir(parents=True, exist_ok=True)
+    ass_path.write_text(ass_content, encoding="utf-8-sig")
+    return ass_path
+
+
+def _merge_srt_with_ass_template(
+    srt_path: Path,
+    ass_template_path: Path,
+    merged_ass_path: Path,
+    target_width: int,
+    target_height: int,
+) -> Path:
+    """Combine [Script Info] and [V4+ Styles] from an ASS template scaled to target resolution,
+    anchored at SUB_BOTTOM_MARGIN (scaled) from bottom and expanding upward for any line count."""
+    ass_raw = Path(ass_template_path).read_text(encoding="utf-8-sig")
+    src_w, src_h = REF_BASE_WIDTH, REF_BASE_HEIGHT
+    for line in ass_raw.splitlines():
+        s = line.strip()
+        if s.startswith("PlayResX:"):
+            try:
+                src_w = max(1.0, float(s.split(":", 1)[1].strip()))
+            except ValueError:
+                pass
+        elif s.startswith("PlayResY:"):
+            try:
+                src_h = max(1.0, float(s.split(":", 1)[1].strip()))
+            except ValueError:
+                pass
+
+    sx = target_width / src_w
+    sy = target_height / src_h
+    s_min = min(sx, sy)
+    bottom_margin_scaled = SUB_BOTTOM_MARGIN * (target_height / REF_BASE_HEIGHT)
+
+    srt_raw = Path(srt_path).read_text(encoding="utf-8-sig")
+    blocks = [b.strip() for b in re.split(r"\r?\n\s*\r?\n", srt_raw) if b.strip()]
+
+    def srt_ts_to_ass(ts: str) -> str:
+        ts = ts.strip().replace(",", ".")
+        hh, mm, rest = ts.split(":")
+        sec, ms = rest.split(".")
+        cs = min(99, int(round(int(ms) / 10.0)))
+        return f"{int(hh)}:{int(mm):02d}:{int(sec):02d}.{cs:02d}"
+
+    parsed_cues: list[tuple[str, str, list[str]]] = []
+    max_cue_lines = 4
+    for block in blocks:
+        lines_b = [ln.strip() for ln in block.splitlines() if ln.strip()]
+        time_line = next((ln for ln in lines_b if "-->" in ln), None)
+        if not time_line:
+            continue
+        idx = lines_b.index(time_line)
+        cue_lines = lines_b[idx + 1:]
+        if not cue_lines:
+            continue
+        start_s, end_s = time_line.split("-->", 1)
+        parsed_cues.append((srt_ts_to_ass(start_s), srt_ts_to_ass(end_s), cue_lines))
+        if len(cue_lines) > max_cue_lines:
+            max_cue_lines = len(cue_lines)
+
+    header_section = ass_raw.split("[Events]", 1)[0] if "[Events]" in ass_raw else ass_raw
+    updated_header_lines: list[str] = []
+    style_fields: list[str] = []
+    saw_play_x = False
+    saw_play_y = False
+    base_fs_scaled = 200.0
+    base_outline_scaled = 4.0
+    base_shadow_scaled = 2.0
+
+    for line in header_section.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("PlayResX:"):
+            updated_header_lines.append(f"PlayResX: {target_width}")
+            saw_play_x = True
+        elif stripped.startswith("PlayResY:"):
+            updated_header_lines.append(f"PlayResY: {target_height}")
+            saw_play_y = True
+        elif stripped.startswith("Format:") and not style_fields:
+            style_fields = [f.strip().lower() for f in stripped.split(":", 1)[1].split(",")]
+            updated_header_lines.append(line)
+        elif stripped.startswith("Style:") and style_fields:
+            prefix, vals_str = line.split(":", 1)
+            vals = [v.strip() for v in vals_str.split(",")]
+            row = dict(zip(style_fields, vals))
+
+            def scale_field(name: str, factor: float, min_val: float = 0.0) -> float:
+                if name in row:
+                    try:
+                        val = max(min_val, round(float(row[name]) * factor))
+                        row[name] = str(int(val))
+                        return float(val)
+                    except ValueError:
+                        pass
+                return min_val
+
+            base_fs_scaled = scale_field("fontsize", s_min, 10.0)
+            base_outline_scaled = scale_field("outline", s_min, 0.0)
+            base_shadow_scaled = scale_field("shadow", s_min, 0.0)
+            scale_field("marginl", sx, 0.0)
+            if "marginr" in row:
+                try:
+                    row["marginr"] = str(max(48, int(round(max(float(row["marginr"]) * sx, target_width * 0.50)))))
+                except ValueError:
+                    pass
+
+            if "alignment" in row:
+                row["alignment"] = "1"
+            if "marginv" in row:
+                row["marginv"] = str(
+                    _compute_bottom_anchored_margin_v(
+                        max_cue_lines,
+                        base_fs_scaled,
+                        base_outline_scaled,
+                        base_shadow_scaled,
+                        bottom_margin_scaled,
+                    )
+                )
+
+            rebuilt = ",".join(row.get(f, "") for f in style_fields)
+            updated_header_lines.append(f"{prefix}:{rebuilt}")
+        else:
+            updated_header_lines.append(line)
+
+    if not saw_play_x or not saw_play_y:
+        info_idx = next((i for i, l in enumerate(updated_header_lines) if l.strip() == "[Script Info]"), -1)
+        insert_at = info_idx + 1 if info_idx >= 0 else 0
+        extras = []
+        if not saw_play_x:
+            extras.append(f"PlayResX: {target_width}")
+        if not saw_play_y:
+            extras.append(f"PlayResY: {target_height}")
+        updated_header_lines[insert_at:insert_at] = extras
+
+    header = "\n".join(updated_header_lines).rstrip() + "\n\n[Events]\n"
+    dialogue_lines = [
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
+    ]
+    for start_ass, end_ass, cue_lines in parsed_cues:
+        cue_mv = _compute_bottom_anchored_margin_v(
+            len(cue_lines),
+            base_fs_scaled,
+            base_outline_scaled,
+            base_shadow_scaled,
+            bottom_margin_scaled,
+        )
+        joined_cue = r"\N".join(cue_lines)
+        dialogue_lines.append(
+            f"Dialogue: 0,{start_ass},{end_ass},Default,,0,0,{cue_mv},,{joined_cue}"
+        )
+
+    out_ass = Path(merged_ass_path)
+    out_ass.parent.mkdir(parents=True, exist_ok=True)
+    out_ass.write_text(header + "\n".join(dialogue_lines) + "\n", encoding="utf-8-sig")
+    return out_ass
+
+
+def _parse_ts_seconds(ts: str) -> float:
+    ts = ts.strip().replace(",", ".")
+    parts = ts.split(":")
+    hh, mm = int(parts[0]), int(parts[1])
+    ss = float(parts[2])
+    return hh * 3600.0 + mm * 60.0 + ss
+
+
+def _parse_ass_style_and_events(ass_path: Path, width: int, height: int) -> tuple[dict, list[tuple[float, float, list[str], int]]]:
+    raw = Path(ass_path).read_text(encoding="utf-8-sig")
+    play_res_x, play_res_y = width, height
+    style = {
+        "fontname": "Nirmala UI",
+        "fontsize": float(max(24, int(round(200.0 * min(width / REF_BASE_WIDTH, height / REF_BASE_HEIGHT))))),
+        "alignment": 1,
+        "marginl": float(max(24, int(round(116.0 * (width / REF_BASE_WIDTH))))),
+        "marginr": float(max(48, int(round(max(116.0 * (width / REF_BASE_WIDTH), width * 0.50))))),
+        "marginv": float(max(24, int(round(SUB_BOTTOM_MARGIN * (height / REF_BASE_HEIGHT))))),
+        "outline": float(max(2.0, round(4.0 * min(width / REF_BASE_WIDTH, height / REF_BASE_HEIGHT)))),
+        "shadow": float(max(1.0, round(2.0 * min(width / REF_BASE_WIDTH, height / REF_BASE_HEIGHT)))),
+    }
+    style_fields: list[str] = []
+    event_fields: list[str] = []
+    cues: list[tuple[float, float, list[str], int]] = []
+
+    for line in raw.splitlines():
+        s = line.strip()
+        if s.startswith("PlayResX:"):
+            try:
+                play_res_x = int(s.split(":", 1)[1].strip())
+            except ValueError:
+                pass
+        elif s.startswith("PlayResY:"):
+            try:
+                play_res_y = int(s.split(":", 1)[1].strip())
+            except ValueError:
+                pass
+        elif s.startswith("Format:") and not style_fields:
+            style_fields = [x.strip().lower() for x in s.split(":", 1)[1].split(",")]
+        elif s.startswith("Style:") and style_fields:
+            vals = [x.strip() for x in s.split(":", 1)[1].split(",")]
+            row = dict(zip(style_fields, vals))
+            if "fontname" in row and row["fontname"]:
+                style["fontname"] = row["fontname"]
+            for k in ("fontsize", "marginl", "marginr", "marginv", "outline", "shadow"):
+                if k in row:
+                    try:
+                        style[k] = float(row[k])
+                    except ValueError:
+                        pass
+            if "alignment" in row:
+                try:
+                    style["alignment"] = int(float(row["alignment"]))
+                except ValueError:
+                    pass
+        elif s.startswith("Format:") and style_fields and not event_fields:
+            event_fields = [x.strip().lower() for x in s.split(":", 1)[1].split(",")]
+        elif s.startswith("Dialogue:"):
+            payload = s.split(":", 1)[1].lstrip()
+            p_list = payload.split(",", max(0, len(event_fields) - 1)) if event_fields else payload.split(",", 9)
+            fields = event_fields or ["layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"]
+            row = dict(zip(fields, p_list))
+            start_sec = _parse_ts_seconds(row.get("start", "0:00:00.00"))
+            end_sec = _parse_ts_seconds(row.get("end", "0:00:00.00"))
+            try:
+                cue_mv = int(float(row.get("marginv", style["marginv"])))
+            except ValueError:
+                cue_mv = int(style["marginv"])
+            txt = row.get("text", "")
+            txt = re.sub(r"\{[^}]*\}", "", txt)
+            lines_c = [ln.strip() for ln in re.split(r"\\N|\\n|\n", txt) if ln.strip()]
+            if end_sec > start_sec and lines_c:
+                cues.append((start_sec, end_sec, lines_c, cue_mv))
+
+    style["play_res_x"] = play_res_x
+    style["play_res_y"] = play_res_y
+    return style, cues
+
+
+def _find_font_file(font_name: str) -> Optional[str]:
+    fonts_dir = Path(r"C:\Windows\Fonts")
+    if not fonts_dir.is_dir():
+        return None
+    normalized = re.sub(r"[^a-z0-9]", "", str(font_name or "").lower())
+    candidates = list(fonts_dir.glob("*.ttf")) + list(fonts_dir.glob("*.ttc")) + list(fonts_dir.glob("*.otf"))
+    for f in candidates:
+        if normalized and normalized in re.sub(r"[^a-z0-9]", "", f.stem.lower()):
+            return str(f)
+    for fallback in ("Nirmala.ttc", "nirmala.ttc", "mangal.ttf", "arial.ttf"):
+        p = fonts_dir / fallback
+        if p.is_file():
+            return str(p)
+    return None
+
+
+def _escape_filter_path(path: Path) -> str:
+    return path.resolve().as_posix().replace(":", r"\:").replace("'", r"\'")
+
+
+def _load_pil_font(font_name: str, size: int):
+    try:
+        from PIL import ImageFont
+    except ImportError:
+        return None
+    fonts_dir = Path(r"C:\Windows\Fonts")
+    candidates: list[Path] = []
+    if font_name:
+        clean_fn = Path(str(font_name)).stem
+        candidates.extend([
+            fonts_dir / f"{clean_fn}.ttf",
+            fonts_dir / f"{clean_fn}.ttc",
+            fonts_dir / f"{clean_fn}.otf",
+        ])
+    candidates.extend([
+        fonts_dir / "Nirmala.ttc",
+        fonts_dir / "nirmala.ttc",
+        fonts_dir / "mangal.ttf",
+        Path("/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf"),
+    ])
+    for cand in candidates:
+        if cand.is_file():
+            try:
+                return ImageFont.truetype(str(cand), size=max(10, int(size)))
+            except OSError:
+                continue
+    return ImageFont.load_default()
+
+
+def _render_cue_overlay_png(
+    out_png: Path,
+    width: int,
+    height: int,
+    lines_c: list[str],
+    style: dict,
+) -> Optional[Path]:
+    """Render all cue lines (3, 4, 5, 6+) with uniform line spacing, anchored at
+    SUB_BOTTOM_MARGIN from bottom and expanding upward toward the top."""
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return None
+
+    scale_x = width / max(1, int(style.get("play_res_x", width)))
+    scale_y = height / max(1, int(style.get("play_res_y", height)))
+    scale_min = min(scale_x, scale_y)
+
+    fs = max(14, int(round(float(style.get("fontsize", 100.0)) * scale_min)))
+    ml = max(12, int(round(float(style.get("marginl", 58.0)) * scale_x)))
+    mr = max(24, int(round(max(float(style.get("marginr", 58.0)) * scale_x, width * 0.50))))
+    align = int(style.get("alignment", 1))
+    outline_px = max(2, int(round(float(style.get("outline", 4.0)) * scale_min)))
+    shadow_px = max(1, int(round(float(style.get("shadow", 2.0)) * scale_min)))
+    bottom_margin = max(0, int(round(SUB_BOTTOM_MARGIN * (height / REF_BASE_HEIGHT))))
+
+    font_name = str(style.get("fontname", "Nirmala UI"))
+    font = _load_pil_font(font_name, fs)
+    canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(canvas)
+
+    avail_w = max(80, width - ml - mr)
+    fitted = []
+    for line_str in lines_c:
+        cur_fs = fs
+        cur_font = font
+        bbox = draw.textbbox((0, 0), line_str, font=cur_font)
+        tw = bbox[2] - bbox[0]
+        while tw > avail_w and cur_fs > 12:
+            cur_fs -= 2
+            cur_font = _load_pil_font(font_name, cur_fs)
+            bbox = draw.textbbox((0, 0), line_str, font=cur_font)
+            tw = bbox[2] - bbox[0]
+        fitted.append((line_str, cur_font, tw))
+
+    ascent, descent = font.getmetrics()
+    nominal_h = max(fs, ascent + descent)
+    line_gap = max(10, int(round(nominal_h * 0.28)))
+    line_step = nominal_h + line_gap
+    total_h = len(fitted) * line_step - line_gap
+
+    y_bottom_target = max(total_h + 12, height - bottom_margin)
+    last_asc, last_desc = fitted[-1][1].getmetrics()
+    last_h = max(1, last_asc + last_desc)
+    last_y = y_bottom_target - last_h - outline_px
+    y_top = max(12, int(round(last_y - (len(fitted) - 1) * line_step)))
+
+    for idx, (line_str, cur_font, tw) in enumerate(fitted):
+        row_top = y_top + idx * line_step
+        c_asc, c_desc = cur_font.getmetrics()
+        c_h = max(1, c_asc + c_desc)
+        y = row_top + max(0, (nominal_h - c_h) // 2)
+
+        if align in (1, 4, 7):
+            x = ml
+        elif align in (3, 6, 9):
+            x = max(12, width - mr - tw)
+        else:
+            x = ml + max(0, (avail_w - tw) // 2)
+
+        if shadow_px > 0:
+            draw.text((x + shadow_px, y + shadow_px), line_str, font=cur_font, fill=(0, 0, 0, 200))
+        for dx in range(-outline_px, outline_px + 1):
+            for dy in range(-outline_px, outline_px + 1):
+                if dx != 0 or dy != 0:
+                    draw.text((x + dx, y + dy), line_str, font=cur_font, fill=(0, 0, 0, 245))
+        draw.text((x, y), line_str, font=cur_font, fill=(255, 255, 255, 255))
+
+    out_file = Path(out_png)
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(out_file, format="PNG")
+    return out_file
+
+
+def _prepare_transparent_logo(logo_path: Path, out_png: Path, target_px: int) -> Path:
+    """Make everything outside the circular orange logo transparent while keeping interior intact."""
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return logo_path
+
+    try:
+        img = Image.open(logo_path).convert("RGBA")
+        w, h = img.size
+        px = img.load()
+
+        def is_outside_bg(r: int, g: int, b: int, a: int) -> bool:
+            if a < 16:
+                return True
+            return r >= 235 and g >= 235 and b >= 235
+
+        visited = bytearray(w * h)
+        q: deque[tuple[int, int]] = deque()
+
+        def try_push(x: int, y: int) -> None:
+            idx = y * w + x
+            if visited[idx]:
+                return
+            r, g, b, a = px[x, y]
+            if is_outside_bg(r, g, b, a):
+                visited[idx] = 1
+                q.append((x, y))
+
+        for x in range(w):
+            try_push(x, 0)
+            try_push(x, h - 1)
+        for y in range(h):
+            try_push(0, y)
+            try_push(w - 1, y)
+
+        while q:
+            cx, cy = q.popleft()
+            r, g, b, _ = px[cx, cy]
+            px[cx, cy] = (r, g, b, 0)
+            for nx, ny in ((cx - 1, cy), (cx + 1, cy), (cx, cy - 1), (cx, cy + 1)):
+                if 0 <= nx < w and 0 <= ny < h:
+                    p_idx = ny * w + nx
+                    if not visited[p_idx]:
+                        nr, ng, nb, na = px[nx, ny]
+                        if is_outside_bg(nr, ng, nb, na):
+                            visited[p_idx] = 1
+                            q.append((nx, ny))
+
+        bbox = img.getbbox()
+        if bbox:
+            img = img.crop(bbox)
+
+        cw, ch = img.size
+        if cw > 0 and ch > 0:
+            circle_mask = Image.new("L", (cw, ch), 0)
+            cdraw = ImageDraw.Draw(circle_mask)
+            cdraw.ellipse([0, 0, cw - 1, ch - 1], fill=255)
+            img_px = img.load()
+            m_px = circle_mask.load()
+            for y in range(ch):
+                for x in range(cw):
+                    r, g, b, a = img_px[x, y]
+                    if m_px[x, y] == 0:
+                        img_px[x, y] = (r, g, b, 0)
+
+        sz = max(16, int(round(target_px)))
+        img.thumbnail((sz, sz), Image.Resampling.LANCZOS)
+        out_png.parent.mkdir(parents=True, exist_ok=True)
+        img.save(out_png, format="PNG")
+        return out_png
+    except Exception:
+        return logo_path
+
+
+def _render_bottom_labels_png(
+    png_path: Path,
+    width: int,
+    height: int,
+    book_name: str,
+    author_name: str,
+    font_name: str = "Nirmala UI",
+) -> Optional[Path]:
+    """Render book_name at bottom-left and author_name at bottom-right proportionately."""
+    book = str(book_name or "").strip()
+    author = str(author_name or "").strip()
+    if not book and not author:
+        return None
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return None
+
+    w = max(64, int(width))
+    h = max(64, int(height))
+    sx = w / REF_BASE_WIDTH
+    sy = h / REF_BASE_HEIGHT
+    margin_x = max(12, int(round(TOP_LABEL_MARGIN * sx)))
+    margin_y = max(0, int(round(TOP_LABEL_MARGIN * sy)))
+    base_fs = max(18, int(round(h * 0.034)))
+    pad_x = max(8, int(round(14 * sy)))
+    pad_y = max(4, int(round(8 * sy)))
+    radius = max(6, int(round(10 * sy)))
+    max_label_w = max(120, int(round(w * 0.40)))
+
+    font = _load_pil_font(font_name, base_fs)
+    canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(canvas)
+
+    def draw_bottom_corner(label: str, align: str) -> None:
+        if not label:
+            return
+        cur_font = font
+        cur_fs = base_fs
+        text_str = label
+        bbox = draw.textbbox((0, 0), text_str, font=cur_font)
+        tw = bbox[2] - bbox[0]
+        while tw > max_label_w and cur_fs > 14:
+            cur_fs -= 2
+            cur_font = _load_pil_font(font_name, cur_fs)
+            bbox = draw.textbbox((0, 0), text_str, font=cur_font)
+            tw = bbox[2] - bbox[0]
+        while tw > max_label_w and len(text_str) > 2:
+            text_str = text_str[:-2].rstrip() + "…"
+            bbox = draw.textbbox((0, 0), text_str, font=cur_font)
+            tw = bbox[2] - bbox[0]
+        th = bbox[3] - bbox[1]
+        box_w = tw + 2 * pad_x
+        box_h = th + 2 * pad_y
+
+        x0 = margin_x if align == "left" else max(margin_x, w - margin_x - box_w)
+        y0 = max(0, h - margin_y - box_h)
+
+        draw.rounded_rectangle(
+            [x0, y0, x0 + box_w, y0 + box_h],
+            radius=radius,
+            fill=(0, 0, 0, 175),
+        )
+        draw.text(
+            (x0 + pad_x - bbox[0], y0 + pad_y - bbox[1]),
+            text_str,
+            font=cur_font,
+            fill=(255, 255, 255, 255),
+        )
+
+    draw_bottom_corner(book, "left")
+    draw_bottom_corner(author, "right")
+
+    out_file = Path(png_path)
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(out_file, format="PNG")
+    return out_file
+
+
+def _resolve_project_asset(filename: str, project_dir: Any = None, fallback_path: Any = None) -> Optional[Path]:
+    target_name = str(filename or "").strip()
+    if not target_name:
+        return None
+    candidates: list[Path] = []
+    env_assets = os.environ.get("F5PDFSTUDIO_ASSETS_DIR")
+    if env_assets:
+        candidates.append(Path(env_assets).expanduser() / target_name)
+    if project_dir:
+        p = Path(str(project_dir)).expanduser()
+        candidates.extend([
+            p / "assets" / target_name,
+            p.parent / "assets" / target_name,
+            p.parent.parent / "assets" / target_name,
+        ])
+    repo_root = Path(__file__).resolve().parent
+    candidates.append(repo_root / "assets" / target_name)
+    if fallback_path:
+        fb = Path(str(fallback_path)).expanduser()
+        if fb.is_dir():
+            candidates.append(fb / target_name)
+        elif fb.is_file():
+            candidates.append(fb)
+    for cand in candidates:
+        try:
+            if cand.is_file():
+                return cand.resolve()
+        except OSError:
+            continue
+    return None
+
+
+def _resolve_first_existing_asset(
+    filenames: Iterable[str],
+    project_dir: Any = None,
+    fallback_path: Any = None,
+) -> Optional[Path]:
+    for name in filenames:
+        found = _resolve_project_asset(name, project_dir=project_dir, fallback_path=fallback_path)
+        if found and found.is_file():
+            return found
+    return None
+
+
+def _append_video_overlays(
+    *,
+    command: list[str],
+    fc_parts: list[str],
+    current_v_label: str,
+    width: int,
+    height: int,
+    work_dir: Path,
+    stem: str,
+    book_name: str = "",
+    author_name: str = "",
+    font_name: str = "Nirmala UI",
+    project_dir: Any = None,
+) -> tuple[str, bool]:
+    """Burn top-center circular transparent logo and bottom-left/bottom-right book & author labels."""
+    w = max(64, int(width))
+    h = max(64, int(height))
+    sx = w / REF_BASE_WIDTH
+    sy = h / REF_BASE_HEIGHT
+    s_min = min(sx, sy)
+    used_complex = False
+
+    def _next_input_index() -> int:
+        return sum(1 for i in range(len(command) - 1) if command[i] == "-i")
+
+    assets_fallback = work_dir.parent.parent / "assets"
+
+    logo_file = _resolve_first_existing_asset(
+        ("logo.png", "saraswati_logo2.jpg", "saraswati_logo2.png"),
+        project_dir=project_dir,
+        fallback_path=assets_fallback,
+    )
+    if logo_file and logo_file.is_file():
+        logo_px = max(24, int(round(LOGO_SIZE_PX * s_min)))
+        top_y = max(12, int(round(LOGO_TOP_MARGIN * sy)))
+        clean_logo = _prepare_transparent_logo(
+            logo_file,
+            work_dir / f"logo_clean_{stem}.png",
+            target_px=logo_px,
+        )
+        idx = _next_input_index()
+        command.extend(["-loop", "1", "-i", str(clean_logo)])
+        fc_parts.append(
+            f"[{idx}:v]scale={logo_px}:{logo_px}:force_original_aspect_ratio=decrease,format=rgba[vlogo]"
+        )
+        out_lbl = f"[vov_logo_{idx}]"
+        fc_parts.append(f"{current_v_label}[vlogo]overlay=(W-w)/2:{top_y}:shortest=1{out_lbl}")
+        current_v_label = out_lbl
+        used_complex = True
+
+    bottom_labels_png = _render_bottom_labels_png(
+        work_dir / f"bottom_labels_{stem}.png",
+        w,
+        h,
+        book_name,
+        author_name,
+        font_name=font_name,
+    )
+    if bottom_labels_png and bottom_labels_png.is_file():
+        idx = _next_input_index()
+        command.extend(["-loop", "1", "-i", str(bottom_labels_png)])
+        fc_parts.append(f"[{idx}:v]scale={w}:{h},format=rgba[vbot_lbl]")
+        out_lbl = f"[vov_labels_{idx}]"
+        fc_parts.append(f"{current_v_label}[vbot_lbl]overlay=0:0:shortest=1{out_lbl}")
+        current_v_label = out_lbl
+        used_complex = True
+
+    return current_v_label, used_complex
+
+
+def _append_subtitle_burn(
+    *,
+    command: list[str],
+    fc_parts: list[str],
+    current_v_label: str,
+    srt_path: Path,
+    ass_path: Path,
+    width: int,
+    height: int,
+    work_dir: Path,
+    stem: str,
+) -> tuple[str, bool]:
+    """Burn SRT cues using ASS styling/position (SUB_BOTTOM_MARGIN scaled from bottom, growing upward)."""
+    if ffmpeg_has_subtitles():
+        ass_escaped = _escape_filter_path(ass_path)
+        out_lbl = "[vsub_ass]"
+        fc_parts.append(f"{current_v_label}ass=filename='{ass_escaped}'{out_lbl}")
+        return out_lbl, True
+
+    _style, cues = _parse_ass_style_and_events(ass_path, width, height)
+    if not cues:
+        return current_v_label, False
+
+    cur = current_v_label
+    for idx, (start_s, end_s, cue_lines, _cue_mv) in enumerate(cues, start=1):
+        cue_png = _render_cue_overlay_png(
+            work_dir / f"cue_{stem}_{idx:03d}.png",
+            width=width,
+            height=height,
+            lines_c=cue_lines,
+            style=_style,
+        )
+        if not cue_png or not cue_png.is_file():
+            continue
+        inp_idx = sum(1 for i in range(len(command) - 1) if command[i] == "-i")
+        command.extend(["-loop", "1", "-i", str(cue_png)])
+        out_lbl = f"[vcue_{idx}]"
+        fc_parts.append(
+            f"{cur}[{inp_idx}:v]overlay=0:0:enable='between(t,{start_s:.3f},{end_s:.3f})':shortest=1{out_lbl}"
+        )
+        cur = out_lbl
+    return cur, (cur != current_v_label)
+
+
+def _create_short_audio_orange_video(
+    audio_path: Path,
+    text: str,
+    destination: Path,
+    *,
+    audio_duration: float,
+    width: int = 1920,
+    height: int = 1080,
+    fps: int = DEFAULT_VIDEO_FPS,
+    font_name: str = "Nirmala UI",
+    font_size: int = 28,
+    book_name: str = "",
+    author_name: str = "",
+    work_dir: Path,
+    preset: str = "medium",
+    upscale_4k: bool = True,
+) -> dict:
+    w = TARGET_4K_WIDTH if upscale_4k else max(64, int(width))
+    h = TARGET_4K_HEIGHT if upscale_4k else max(64, int(height))
+    fr = max(1, int(fps))
+    lead = SHORT_AUDIO_LEAD_SECONDS
+    tail = SHORT_AUDIO_TAIL_SECONDS
+    total_duration = float(audio_duration) + lead + tail
+
+    work_dir.mkdir(parents=True, exist_ok=True)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+
+    cleaned_text = _strip_trailing_period_per_line(text)
+    display_lines = [ln for ln in cleaned_text.splitlines() if ln.strip()]
+    if not display_lines:
+        display_lines = [re.sub(r"[.।]+$", "", str(text or "").strip()).strip()]
+
+    lead_ms = int(round(lead * 1000))
+    audio_filter = f"adelay={lead_ms}:all=1,apad,atrim=0:{total_duration:.3f},asetpts=PTS-STARTPTS"
+
+    scale_h = h / REF_BASE_HEIGHT
+    base_fs = int(font_size) if int(font_size) > 0 else 28
+    double_fs = max(24, int(round(base_fs * 2 * (scale_h if upscale_4k else 1.0))))
+
+    vf_parts: list[str] = []
+    has_drawtext = False
+    try:
+        chk = subprocess.run([_ffmpeg(), "-hide_banner", "-filters"], capture_output=True, encoding="utf-8", errors="replace", timeout=30)
+        has_drawtext = bool(re.search(r"\bdrawtext\b", chk.stdout + chk.stderr))
+    except Exception:
+        has_drawtext = False
+
+    if has_drawtext and display_lines:
+        line_gap = max(10, int(round(double_fs * 0.30)))
+        line_step = double_fs + line_gap
+        total_block_h = len(display_lines) * line_step - line_gap
+        start_y_expr = f"(h-{total_block_h})/2"
+        font_file = _find_font_file(font_name)
+        font_opt = f":fontfile='{_escape_filter_path(Path(font_file))}'" if font_file else ""
+        for idx, line_str in enumerate(display_lines):
+            txt_path = work_dir / f"short_{destination.stem}_{idx + 1}.txt"
+            txt_path.write_text(line_str, encoding="utf-8")
+            y_expr = f"({start_y_expr})+{idx * line_step}"
+            vf_parts.append(
+                f"drawtext=textfile='{_escape_filter_path(txt_path)}'"
+                f"{font_opt}:fontsize={double_fs}:fontcolor=white:"
+                f"borderw=2:bordercolor=black:shadowx=1:shadowy=1:shadowcolor=black@0.7:"
+                f"x=(w-text_w)/2:y={y_expr}"
+            )
+    elif display_lines:
+        srt_path = work_dir / f"short_{destination.stem}.srt"
+        write_srt(["\n".join(display_lines)], total_duration, srt_path)
+        ass_path = srt_path.with_suffix(".ass")
+        _srt_to_ass(srt_path, ass_path, w, h, font_name=font_name, font_size=double_fs, poetry=False)
+        if ffmpeg_has_subtitles():
+            vf_parts.append(f"ass=filename='{_escape_filter_path(ass_path)}'")
+
+    vf_chain = ",".join(vf_parts) if vf_parts else "null"
+    temporary = destination.with_name(destination.stem + ".tmp.mp4")
+
+    command = [
+        _ffmpeg(), "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", f"color=c=0xF28C28:s={w}x{h}:r={fr}:d={total_duration:.3f}",
+        "-i", str(audio_path),
+    ]
+    fc_parts = [f"[0:v]{vf_chain},setsar=1[vbase]"]
+    final_v_lbl, _ = _append_video_overlays(
+        command=command,
+        fc_parts=fc_parts,
+        current_v_label="[vbase]",
+        width=w,
+        height=h,
+        work_dir=work_dir,
+        stem=destination.stem,
+        book_name=book_name,
+        author_name=author_name,
+        font_name=font_name,
+        project_dir=destination.parent.parent.parent,
+    )
+    fc_parts.append(f"{final_v_lbl}copy[vout]")
+    fc_parts.append(f"[1:a]{audio_filter}[aout]")
+    command.extend([
+        "-filter_complex", ";".join(fc_parts),
+        "-map", "[vout]", "-map", "[aout]",
+        "-t", f"{total_duration:.3f}",
+        "-c:v", "libx264", "-preset", preset, "-crf", "18", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+        "-movflags", "+faststart", str(temporary),
+    ])
+    completed = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace", cwd=str(work_dir))
+    if completed.returncode != 0:
+        raise RuntimeError(f"Could not create short-audio orange video:\n{completed.stderr[-1500:]}")
+    temporary.replace(destination)
+    final = probe_media(destination)
+    return {
+        "path": str(destination),
+        "duration": final["duration"],
+        "burned": bool(display_lines),
+        "pages": 1 if display_lines else 0,
+        "srt": None,
+        "warnings": [],
+    }
+
+
 def finalize_section_video(
     source: Any,
     destination: Any,
@@ -562,31 +1447,29 @@ def finalize_section_video(
     height: int = 1080,
     fps: int = DEFAULT_VIDEO_FPS,
     font_name: str = "Nirmala UI",
-    font_size: int = 28,
+    font_size: int = 100,
     poetry: bool = False,
+    poetry_mode: bool = False,
+    book_name: str = "",
+    author_name: str = "",
     work_dir: Any = None,
     preset: str = "medium",
+    upscale_4k: bool = True,
+    freeze_after_audio: bool = True,
 ) -> dict:
-    """Normalise one engine output and burn the section text on its entire length.
-
-    * the video is scaled/padded to ``width`` x ``height`` and re-encoded with identical
-      parameters so that all clips can be joined without re-encoding;
-    * ``mux_audio=True`` replaces/adds the section audio (for engines that produce silent
-      video); the picture is looped to cover the whole narration;
-    * the text is split into pages that are shown one after another so the complete text
-      is on screen across the entire clip.
-    """
+    is_poetry = bool(poetry or poetry_mode)
     source, destination = Path(str(source)), Path(str(destination))
     info = probe_media(source)
     if not info["has_video"] or info["duration"] <= 0:
         raise RuntimeError(f"The engine output has no usable video: {source}")
     has_audio_file = bool(audio_path) and Path(str(audio_path)).is_file()
     use_external = has_audio_file and (mux_audio or not info["has_audio"])
-    # Subtitle timing follows the supplied narration file whenever available,
-    # even when the video already contains its own audio stream.
     audio_duration = probe_media(audio_path)["duration"] if has_audio_file else 0.0
     duration = audio_duration if audio_duration > 0 else info["duration"]
     loop = use_external and info["duration"] + 0.05 < duration
+
+    out_w = TARGET_4K_WIDTH if upscale_4k else max(64, int(width))
+    out_h = TARGET_4K_HEIGHT if upscale_4k else max(64, int(height))
 
     work = Path(str(work_dir)) if work_dir else destination.parent
     work.mkdir(parents=True, exist_ok=True)
@@ -594,31 +1477,34 @@ def finalize_section_video(
     srt_file: Optional[Path] = None
     pages: list[str] = []
 
-    filters = [
-        f"scale={int(width)}:{int(height)}:force_original_aspect_ratio=decrease",
-        f"pad={int(width)}:{int(height)}:(ow-iw)/2:(oh-ih)/2:color=black",
-        "setsar=1",
-    ]
-    burn_srt_name = None
+    meta_book, _meta_part, meta_author = project_meta(destination.parent.parent.parent)
+    resolved_book = str(book_name or meta_book or "").strip()
+    resolved_author = str(author_name or meta_author or "").strip()
+
+    base_filter_expr = (
+        f"scale={out_w}:{out_h}:force_original_aspect_ratio=decrease,"
+        f"pad={out_w}:{out_h}:(ow-iw)/2:(oh-ih)/2:color=black,"
+        "setsar=1"
+    )
+
+    ass_file: Optional[Path] = None
     if burn and str(text or "").strip():
-        if ffmpeg_has_subtitles():
-            chars, lines = layout_for(width, height, font_size)
-            pages = paginate_text(text, chars, lines, preserve_lines=poetry)
-            burn_srt_name = f"burn_{destination.stem[-12:]}.srt".replace(" ", "_")
-            srt_file = work / re.sub(r"[^A-Za-z0-9._-]", "_", burn_srt_name)
-            write_srt(pages, duration, srt_file)
-            style = (
-                f"FontName={font_name},FontSize={int(font_size)},"
-                "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
-                f"BorderStyle=1,Outline=2,Shadow=1,Alignment=5,MarginL={int(width / 2)},MarginR=0,MarginV=0"
-            )
-            filters.append(f"subtitles=filename='{srt_file.name}':force_style='{style}'")
-        else:
-            raise RuntimeError(
-                "Subtitle burn-in is required, but this FFmpeg build does not provide the "
-                "'subtitles' (libass) filter. Install/use an FFmpeg build with libass enabled; "
-                "the video was not exported without its text."
-            )
+        chars, lines_l = layout_for(out_w, out_h, font_size)
+        pages = paginate_text(text, chars, lines_l, preserve_lines=is_poetry)
+        burn_srt_name = f"burn_{destination.stem[-12:]}.srt".replace(" ", "_")
+        srt_file = work / re.sub(r"[^A-Za-z0-9._-]", "_", burn_srt_name)
+        write_srt(pages, duration, srt_file)
+        ass_file = srt_file.with_suffix(".ass")
+        _srt_to_ass(
+            srt_file,
+            ass_file,
+            width=out_w,
+            height=out_h,
+            font_name=str(font_name or "Nirmala UI"),
+            font_size=int(font_size or 100),
+            poetry=is_poetry,
+            poetry_mode=is_poetry,
+        )
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_name(destination.stem + ".tmp.mp4")
@@ -628,17 +1514,74 @@ def finalize_section_video(
     command += ["-i", str(source)]
     if use_external:
         command += ["-i", str(audio_path)]
-    command += ["-map", "0:v:0"]
+
+    spoken_end = min(audio_duration, duration) if (freeze_after_audio and audio_duration > 0) else 0.0
+    freeze_tail = bool(freeze_after_audio and spoken_end > 0 and duration > spoken_end + 0.02)
+    if freeze_tail:
+        tail_dur = max(0.01, duration - spoken_end)
+        fc_parts = [
+            f"[0:v]trim=0:{spoken_end:.3f},setpts=PTS-STARTPTS,{base_filter_expr}[vspoken]",
+            f"[0:v]trim=start_frame=0:end_frame=1,setpts=PTS-STARTPTS,{base_filter_expr},loop=loop=-1:size=1:start_pts=0,trim=0:{tail_dur:.3f},setpts=PTS-STARTPTS[vhold]",
+            "[vspoken][vhold]concat=n=2:v=1:a=0[vbase]",
+        ]
+    else:
+        fc_parts = [f"[0:v]{base_filter_expr}[vbase]"]
+
+    cur_v_lbl = "[vbase]"
+    used_complex = bool(freeze_tail)
+
+    if ass_file and ass_file.is_file() and srt_file and srt_file.is_file():
+        merged_ass = _merge_srt_with_ass_template(
+            srt_file,
+            ass_file,
+            work / f"merged_{destination.stem}.ass",
+            target_width=out_w,
+            target_height=out_h,
+        )
+        cur_v_lbl, sub_used = _append_subtitle_burn(
+            command=command,
+            fc_parts=fc_parts,
+            current_v_label=cur_v_lbl,
+            srt_path=srt_file,
+            ass_path=merged_ass,
+            width=out_w,
+            height=out_h,
+            work_dir=work,
+            stem=destination.stem,
+        )
+        used_complex = used_complex or sub_used
+
+    final_v_lbl, ov_used = _append_video_overlays(
+        command=command,
+        fc_parts=fc_parts,
+        current_v_label=cur_v_lbl,
+        width=out_w,
+        height=out_h,
+        work_dir=work,
+        stem=destination.stem,
+        book_name=resolved_book,
+        author_name=resolved_author,
+        font_name=str(font_name or "Nirmala UI"),
+        project_dir=destination.parent.parent.parent,
+    )
+    used_complex = used_complex or ov_used
+
+    if used_complex:
+        fc_parts.append(f"{final_v_lbl}copy[vout]")
+        command += ["-filter_complex", ";".join(fc_parts), "-map", "[vout]"]
+    else:
+        command += ["-map", "0:v:0", "-vf", base_filter_expr]
+
     if use_external:
         command += ["-map", "1:a:0"]
     elif info["has_audio"]:
         command += ["-map", "0:a:0"]
     command += [
-        "-vf", ",".join(filters), "-r", str(int(fps)),
+        "-r", str(int(fps)),
         "-c:v", "libx264", "-preset", preset, "-crf", "18", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
     ]
-    if loop or use_external:
+    if loop or use_external or freeze_tail:
         command += ["-t", f"{duration:.3f}"]
     command += ["-movflags", "+faststart", str(temporary)]
     completed = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace", cwd=str(work))
@@ -656,10 +1599,7 @@ def finalize_section_video(
     }
 
 
-# ====================================================== combining the clips
 def group_by_duration(durations: list[float], max_seconds: float) -> list[list[int]]:
-    """Sequential groups whose total is at most ``max_seconds``; a section is never cut,
-    so a single section longer than the limit becomes a group of its own."""
     groups: list[list[int]] = []
     current: list[int] = []
     total = 0.0
@@ -686,7 +1626,6 @@ def combine_clips(
     max_seconds: float = DEFAULT_MAX_CLIP_SECONDS,
     durations: Optional[list[float]] = None,
 ) -> list[dict]:
-    """Join the section videos (in order) into clips of at most ``max_seconds``."""
     files = [Path(str(item)) for item in section_videos]
     if not files:
         raise RuntimeError("No section videos are available to combine.")
@@ -709,7 +1648,7 @@ def combine_clips(
         command = [_ffmpeg(), "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0",
                    "-i", str(listing), "-c", "copy", "-movflags", "+faststart", str(temporary)]
         completed = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace")
-        if completed.returncode != 0:  # parameters differ: join with re-encoding instead
+        if completed.returncode != 0:
             command = [_ffmpeg(), "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0",
                        "-i", str(listing), "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
                        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(temporary)]
@@ -733,10 +1672,7 @@ def glob_escape(value: str) -> str:
     return re.sub(r"([\[\]*?])", r"[\1]", value)
 
 
-# ============================================ engines with a maximum clip length
-
 def silence_midpoints(audio: Any, noise_db: int = -35, min_silence: float = 0.35) -> list[float]:
-    """Centre of every pause in the narration (used to cut long audio between words)."""
     completed = subprocess.run(
         [
             _ffmpeg(), "-hide_banner", "-nostats",
@@ -748,28 +1684,13 @@ def silence_midpoints(audio: Any, noise_db: int = -35, min_silence: float = 0.35
         encoding="utf-8",
         errors="replace",
     )
-
     stderr = completed.stderr or ""
-
-    starts = [
-        float(x)
-        for x in re.findall(r"silence_start:\s*([0-9.]+)", stderr)
-    ]
-    ends = [
-        float(x)
-        for x in re.findall(r"silence_end:\s*([0-9.]+)", stderr)
-    ]
-
-    return [
-        (start + end) / 2
-        for start, end in zip(starts, ends)
-        if end > start
-    ]
-
+    starts = [float(x) for x in re.findall(r"silence_start:\s*([0-9.]+)", stderr)]
+    ends = [float(x) for x in re.findall(r"silence_end:\s*([0-9.]+)", stderr)]
+    return [(start + end) / 2 for start, end in zip(starts, ends) if end > start]
 
 
 def plan_audio_pieces(total: float, max_seconds: float, pauses: list[float]) -> list[tuple[float, float]]:
-    """Cut points at pauses so that no piece is longer than ``max_seconds``."""
     pieces: list[tuple[float, float]] = []
     start = 0.0
     while total - start > max_seconds + 0.05:
@@ -783,7 +1704,6 @@ def plan_audio_pieces(total: float, max_seconds: float, pauses: list[float]) -> 
 
 
 def split_audio(audio: Any, max_seconds: float, out_dir: Any, stem: str) -> list[Path]:
-    """Split ``audio`` into WAV pieces of at most ``max_seconds``; one file when it is short."""
     total = probe_media(audio)["duration"]
     if total <= max_seconds + 0.05:
         return [Path(str(audio))]
@@ -805,7 +1725,6 @@ def split_audio(audio: Any, max_seconds: float, out_dir: Any, stem: str) -> list
 
 
 def concat_files(files: list[Any], destination: Any) -> Path:
-    """Join clips produced by the same engine (stream copy, re-encode if needed)."""
     destination = Path(str(destination))
     listing = destination.with_suffix(".concat.txt")
     listing.write_text("\n".join(_concat_line(Path(str(f))) for f in files) + "\n", encoding="utf-8")
@@ -833,12 +1752,9 @@ def generate_in_pieces(
     work_dir: Any,
     stem: str,
 ) -> None:
-    """Run an engine that has a per-clip limit over the section audio.
-
-    ``piece_generator(piece_number, piece_count, piece_raw, piece_audio, piece_seconds)``.
-    The pieces are joined into ``raw_destination``.
-    """
     raw_destination = Path(str(raw_destination))
+    if raw_destination.is_file() and raw_destination.stat().st_size >= 1000:
+        return
     if audio is None or not max_seconds:
         piece_generator(1, 1, raw_destination, audio, float(max_seconds or 0))
         return
@@ -849,7 +1765,8 @@ def generate_in_pieces(
     outputs = []
     for number, piece in enumerate(pieces, start=1):
         target = Path(str(work_dir)) / f"{stem}_p{number:02d}.mp4"
-        piece_generator(number, len(pieces), target, piece, probe_media(piece)["duration"])
+        if not (target.is_file() and target.stat().st_size >= 1000):
+            piece_generator(number, len(pieces), target, piece, probe_media(piece)["duration"])
         outputs.append(target)
     concat_files(outputs, raw_destination)
     for item in outputs + [p for p in pieces if p != audio]:
@@ -859,45 +1776,6 @@ def generate_in_pieces(
             pass
 
 
-
-def _looks_like_poem_title(text: str) -> bool:
-    """Conservative title heuristic: short, heading-like first section only."""
-    value = re.sub(r"\s+", " ", str(text or "")).strip()
-    if not value or len(value) > 72 or len(value.split()) > 12:
-        return False
-    if len([line for line in str(text).splitlines() if line.strip()]) > 2:
-        return False
-    if re.search(r"[।.!?]$", value):
-        return False
-    return True
-
-
-def _create_orange_title_video(audio: Path, title: str, destination: Path,
-                               width: int, height: int, fps: int, work_dir: Path) -> Path:
-    """Create an orange title-card source with the original audio."""
-    duration = max(3.0, probe_media(audio)["duration"])
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    work_dir.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_name(destination.stem + ".tmp.mp4")
-    command = [
-        _ffmpeg(), "-y", "-hide_banner", "-loglevel", "error",
-        "-f", "lavfi", "-i",
-        f"color=c=0xF28C28:s={int(width)}x{int(height)}:r={int(fps)}:d={duration:.3f}",
-        "-i", str(audio), "-map", "0:v:0", "-map", "1:a:0",
-        "-af", "apad", "-t", f"{duration:.3f}",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
-        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
-        "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(temporary),
-    ]
-    completed = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace", cwd=str(work_dir))
-    if completed.returncode != 0:
-        raise RuntimeError(f"Could not create orange poem-title video:\\n{completed.stderr[-1200:]}")
-    temporary.replace(destination)
-    return destination
-
-
-
-# ====================================================== the video stage runner
 def _file_fingerprint(path: Any) -> str:
     if not path:
         return ""
@@ -941,21 +1819,24 @@ def run_video_stage(
     height: int = 1080,
     fps: int = DEFAULT_VIDEO_FPS,
     font_name: str = "Nirmala UI",
-    font_size: int = 28,
+    font_size: int = 100,
     poetry: bool = False,
+    poetry_mode: bool = False,
+    book_name: str = "",
     max_clip_seconds: float = DEFAULT_MAX_CLIP_SECONDS,
     control_check: Optional[Callable[[], None]] = None,
     is_paused: Optional[Callable[[], bool]] = None,
     stop_exceptions: tuple = (),
     notify: Optional[Callable[..., None]] = None,
+    upscale_4k: bool = True,
+    freeze_after_audio: bool = True,
+    **kwargs: Any,
 ) -> dict:
-    """Send the section audio to a video engine one section at a time.
-
-    For every section: engine output -> burned text -> ``video/sections/<book>_<part>_<nnn>.mp4``
-    -> checkpoint + stage status.  After the last section the clips are combined into files of
-    at most ``max_clip_seconds`` (sections are never cut).
-    """
+    is_poetry = bool(poetry or poetry_mode)
     directory = Path(str(project_dir)).expanduser()
+    meta_book, _meta_part, meta_author = project_meta(directory)
+    resolved_book_name = str(book_name or meta_book or "").strip()
+    resolved_author_name = str(kwargs.get("author_name") or meta_author or "").strip()
     total = len(sections)
     prefix = prefix_for(directory)
     migrate_legacy_audio(directory)
@@ -969,14 +1850,11 @@ def run_video_stage(
                 f"for example {example} (sections {missing[:10]})."
             )
 
-    # Poetry videos always burn subtitles. Normalize this BEFORE the early
-    # SRT-generation condition; otherwise an unchecked UI burn toggle skips
-    # SRT creation even though poetry requires burned captions.
-    burn = bool(burn or poetry)
+    burn = bool(burn or is_poetry)
 
-    # Produce the project SRT as soon as the narration files are available.
-    # This is independent of video generation, so a failed/stopped video job
-    # cannot prevent the user from receiving the correctly grouped subtitles.
+    out_w = TARGET_4K_WIDTH if upscale_4k else max(64, int(width))
+    out_h = TARGET_4K_HEIGHT if upscale_4k else max(64, int(height))
+
     subtitle_file: Optional[str] = None
     subtitle_files: list[str] = []
     if burn and all(audio_files):
@@ -986,64 +1864,90 @@ def run_video_stage(
             if audio_duration <= 0:
                 raise RuntimeError(f"Cannot create audio-timed subtitles: invalid audio duration for {audio_file}")
             audio_entries.append({"duration": audio_duration})
-        if poetry:
+        if is_poetry:
             subtitle_files = write_section_srts(
                 directory, sections, audio_entries, prefix_for(directory),
-                font_size, width, height,
+                font_size, out_w, out_h,
             )
             subtitle_file = subtitle_files[0] if subtitle_files else None
         else:
             subtitle_file = write_project_srt(
                 directory, sections, audio_entries, prefix_for(directory),
-                font_size, width, height, False,
+                font_size, out_w, out_h, False,
             )
             subtitle_files = [subtitle_file] if subtitle_file else []
 
     video_dir = video_directory(directory)
-    section_dir = video_section_directory(directory)
     work_dir = video_dir / "work" / safe_stem(engine, "engine")
     previous_dir = video_dir / "previous"
     work_dir.mkdir(parents=True, exist_ok=True)
     checkpoint_file = video_dir / f"video_checkpoint_{safe_stem(engine, 'engine')}.json"
     compat_file = video_dir / "video_checkpoint.json"
-    # Poetry video output always requires burned-in text; do not let a stale
-    # unchecked UI value silently produce an uncaptioned MP4.
-    burn = bool(burn or poetry)
     settings = dict(settings)
-    settings.update({"burn": bool(burn), "width": int(width), "height": int(height), "font": font_name,
-                     "font_size": int(font_size), "mux_audio": bool(mux_audio)})
+    settings.update({
+        "burn": bool(burn), "width": out_w, "height": out_h,
+        "font": font_name, "font_size": int(font_size), "mux_audio": bool(mux_audio),
+        "poetry_mode": is_poetry, "upscale_4k": bool(upscale_4k),
+        "freeze_after_audio": bool(freeze_after_audio),
+    })
     signature = video_signature(engine, sections, settings, audio_files)
     previous = _read_json(checkpoint_file)
-    # Older releases stored the active engine's progress only in the shared
-    # video_checkpoint.json. Reuse it only when its full signature matches this
-    # exact engine, section list, settings and audio set.
     if not previous and compat_file.is_file():
         previous = _read_json(compat_file)
+
     completed: dict[int, dict] = {}
     if previous.get("signature") == signature:
         for key, entry in (previous.get("sections") or {}).items():
             if str(key).isdigit() and Path(str(entry.get("path", ""))).is_file():
                 completed[int(key)] = entry
 
+    # Always resume from the last contiguous saved section MP4 in video/sections/
+    for idx in range(1, total + 1):
+        if idx in completed and Path(str(completed[idx].get("path", ""))).is_file():
+            continue
+        sec_mp4 = video_section_path(directory, idx)
+        if sec_mp4.is_file() and sec_mp4.stat().st_size >= 1000:
+            prev_entry = (previous.get("sections") or {}).get(str(idx)) or {}
+            try:
+                dur = float(prev_entry.get("duration") or probe_media(sec_mp4)["duration"] or 0.0)
+            except Exception:
+                dur = 0.0
+            if dur > 0:
+                completed[idx] = {
+                    "path": str(sec_mp4),
+                    "duration": dur,
+                    "burned": bool(prev_entry.get("burned", True)),
+                    "pages": int(prev_entry.get("pages") or 1),
+                    "engine": str(prev_entry.get("engine") or engine),
+                }
+                continue
+        break
+
+    state_lock = threading.RLock()
+    warnings: list[str] = []
+
     def save(status: str, extra: Optional[dict] = None) -> dict:
-        state = {
-            "version": 2, "engine": engine, "signature": signature, "status": status,
-            "image": settings.get("image"),
-            "completed_sections": sorted(completed), "total_sections": total,
-            "last_completed_section": max(completed) if completed else 0,
-            "sections": {str(k): v for k, v in sorted(completed.items())},
-            "settings": settings, "updated": time.strftime("%Y-%m-%d %H:%M:%S"),
-        }
-        if extra:
-            state.update(extra)
-        _atomic_json(checkpoint_file, state)
-        _atomic_json(compat_file, state)
-        return state
+        with state_lock:
+            state = {
+                "version": 2, "engine": engine, "signature": signature, "status": status,
+                "image": settings.get("image"),
+                "completed_sections": sorted(completed), "total_sections": total,
+                "last_completed_section": max(completed) if completed else 0,
+                "sections": {str(k): v for k, v in sorted(completed.items())},
+                "settings": settings, "updated": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            if extra:
+                state.update(extra)
+            _atomic_json(checkpoint_file, state)
+            _atomic_json(compat_file, state)
+            return state
 
     def say(message: str, done: Optional[int] = None) -> None:
         if notify:
+            with state_lock:
+                current_done = len(completed) if done is None else done
             try:
-                notify(message, len(completed) if done is None else done, total)
+                notify(message, current_done, total)
             except TypeError:
                 notify(message)
 
@@ -1051,66 +1955,166 @@ def run_video_stage(
         if control_check is None:
             return
         if is_paused and is_paused():
-            update_stage(directory, "video", "paused", done=len(completed), total=total, engine=engine,
-                         message=f"Paused after section {max(completed) if completed else 0}/{total}. Press Resume.")
+            with state_lock:
+                done_count = len(completed)
+                last_sec = max(completed) if completed else 0
+            update_stage(directory, "video", "paused", done=done_count, total=total, engine=engine,
+                         message=f"Paused after section {last_sec}/{total}. Press Resume.")
             say("Video generation paused. Press Resume to continue.")
         control_check()
-        update_stage(directory, "video", "running", done=len(completed), total=total, engine=engine)
+        with state_lock:
+            done_count = len(completed)
+        update_stage(directory, "video", "running", done=done_count, total=total, engine=engine)
+
+    def _burn_worker(
+        idx: int,
+        sec_text: str,
+        raw_path: Path,
+        dest_path: Path,
+        audio_path: Optional[Path],
+    ) -> None:
+        res = finalize_section_video(
+            raw_path, dest_path, sec_text, audio_path=audio_path, mux_audio=mux_audio, burn=burn,
+            width=width, height=height, fps=fps, font_name=font_name, font_size=font_size,
+            poetry=is_poetry, poetry_mode=is_poetry,
+            book_name=resolved_book_name, author_name=resolved_author_name,
+            work_dir=work_dir, upscale_4k=upscale_4k,
+            freeze_after_audio=freeze_after_audio,
+        )
+        try:
+            raw_path.unlink()
+        except OSError:
+            pass
+        with state_lock:
+            warnings.extend(res.get("warnings", []))
+            completed[idx] = {
+                "path": res["path"],
+                "duration": res["duration"],
+                "burned": res["burned"],
+                "pages": res["pages"],
+                "engine": engine,
+            }
+            done_count = len(completed)
+        save("running")
+        update_stage(directory, "video", "running", done=done_count, total=total, engine=engine,
+                     message=f"Section {idx}/{total} finished: {dest_path.name}")
+        say(f"Completed video section {idx}/{total}", done_count)
 
     update_stage(directory, "video", "running", done=len(completed), total=total, engine=engine,
                  message=f"{engine}: {len(completed)}/{total} section videos already done.")
-    state = save("running")
+    save("running")
     stopped = False
-    warnings: list[str] = []
+    burn_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="f5_burn")
+    burn_futures: dict[int, concurrent.futures.Future] = {}
+
     try:
         for index, text in enumerate(sections, start=1):
             check(after_section=False)
+            # Re-check any completed background burn tasks and propagate errors immediately
+            for b_idx, fut in list(burn_futures.items()):
+                if fut.done():
+                    fut.result()
+                    del burn_futures[b_idx]
+
             destination = video_section_path(directory, index)
-            if index in completed and destination.is_file():
+            if (index in completed and destination.is_file()) or index in burn_futures:
                 continue
+
             audio = audio_files[index - 1]
-            raw = work_dir / f"{destination.stem}_raw.mp4"
-            if raw.exists():
-                raw.unlink()
-            say(f"{engine}: generating section {index}/{total} ({destination.name})", len(completed))
+            audio_sec = float(probe_media(audio)["duration"] or 0.0) if (audio and Path(str(audio)).is_file()) else 0.0
+            is_short_audio = bool(audio and Path(str(audio)).is_file() and audio_sec > 0.0 and audio_sec < SHORT_AUDIO_MAX_SECONDS)
+
             try:
-                generator(index, str(text), raw, audio)
-                if not raw.is_file() or raw.stat().st_size < 1000:
-                    raise RuntimeError(f"{engine} finished section {index} but no usable MP4 was created.")
-                if destination.is_file():  # keep the previous version when another engine redoes the section
+                if destination.is_file():
                     previous_dir.mkdir(parents=True, exist_ok=True)
                     destination.replace(previous_dir / f"{destination.stem}_{time.strftime('%Y%m%d_%H%M%S')}.mp4")
-                say(f"Burning the section text on {destination.name}…", len(completed))
-                result = finalize_section_video(
-                    raw, destination, text, audio_path=audio, mux_audio=mux_audio, burn=burn,
-                    width=width, height=height, fps=fps, font_name=font_name, font_size=font_size,
-                    poetry=poetry, work_dir=work_dir,
-                )
+
+                if is_short_audio:
+                    say(f"Short audio ({audio_sec:.2f}s < 5s): creating local orange video for {destination.name}…")
+                    result = _create_short_audio_orange_video(
+                        Path(str(audio)),
+                        str(text),
+                        destination,
+                        audio_duration=audio_sec,
+                        width=width,
+                        height=height,
+                        fps=fps,
+                        font_name=font_name,
+                        font_size=font_size,
+                        book_name=resolved_book_name,
+                        author_name=resolved_author_name,
+                        work_dir=work_dir,
+                        upscale_4k=upscale_4k,
+                    )
+                    with state_lock:
+                        warnings.extend(result.get("warnings", []))
+                        completed[index] = {
+                            "path": result["path"],
+                            "duration": result["duration"],
+                            "burned": result["burned"],
+                            "pages": result["pages"],
+                            "engine": "short_audio_orange_local",
+                        }
+                        done_count = len(completed)
+                    save("running")
+                    update_stage(directory, "video", "running", done=done_count, total=total, engine=engine,
+                                 message=f"Section {index}/{total} finished: {destination.name}")
+                    say(f"Completed video section {index}/{total}", done_count)
+                else:
+                    raw = work_dir / f"{destination.stem}_raw.mp4"
+                    if raw.exists():
+                        raw.unlink()
+                    say(f"{engine}: generating section {index}/{total} ({destination.name})")
+                    generator(index, str(text), raw, audio)
+                    if not raw.is_file() or raw.stat().st_size < 1000:
+                        raise RuntimeError(f"{engine} finished section {index} but no usable MP4 was created.")
+                    # Immediately submit burn/overlay to background worker so next API call starts right away
+                    say(f"Received raw video for {destination.name}; burning overlays in background while requesting next section…")
+                    burn_futures[index] = burn_executor.submit(
+                        _burn_worker,
+                        index,
+                        str(text),
+                        raw,
+                        destination,
+                        audio,
+                    )
             except stop_exceptions:
                 raise
             except Exception as exc:
+                for fut in burn_futures.values():
+                    fut.cancel()
+                burn_executor.shutdown(wait=False)
                 save("failed", {"failed_section": index, "error": str(exc)})
                 update_stage(directory, "video", "failed", done=len(completed), total=total, engine=engine,
                              message=f"Failed at section {index}/{total}: {str(exc)[:200]}")
                 raise
-            warnings.extend(result.get("warnings", []))
-            completed[index] = {"path": result["path"], "duration": result["duration"],
-                                "burned": result["burned"], "pages": result["pages"], "engine": engine}
-            for leftover in (raw,):
-                try:
-                    leftover.unlink()
-                except OSError:
-                    pass
-            state = save("running")
-            update_stage(directory, "video", "running", done=len(completed), total=total, engine=engine,
-                         message=f"Section {index}/{total} finished: {destination.name}")
-            say(f"Completed video section {index}/{total}", len(completed))
+
             check(after_section=True)
+
+        # Wait for any remaining background burn/overlay tasks to finish before combining
+        if burn_futures:
+            say("Waiting for remaining background text/logo burns to finish…")
+            for b_idx, fut in sorted(burn_futures.items()):
+                try:
+                    fut.result()
+                except Exception as exc:
+                    save("failed", {"failed_section": b_idx, "error": str(exc)})
+                    update_stage(directory, "video", "failed", done=len(completed), total=total, engine=engine,
+                                 message=f"Failed burning section {b_idx}/{total}: {str(exc)[:200]}")
+                    raise
     except stop_exceptions:
         stopped = True
+        # Allow any already-downloaded raw clips currently burning in background to finish saving cleanly
+        for b_idx, fut in sorted(burn_futures.items()):
+            try:
+                fut.result()
+            except Exception:
+                pass
+    finally:
+        burn_executor.shutdown(wait=True)
 
     if stopped and len(completed) == total and total:
-        stopped = False   # Stop arrived after the last section: everything is done, so finish normally
+        stopped = False
     ordered = [completed[i] for i in sorted(completed)]
     final_clips: list[dict] = []
     if not stopped and len(completed) == total and total:
@@ -1126,7 +2130,7 @@ def run_video_stage(
     elif stopped:
         update_stage(directory, "video", "stopped", done=len(completed), total=total, engine=engine,
                      message=f"Stopped after section {max(completed) if completed else 0}/{total}. Run again to resume.")
-    state = save("stopped" if stopped else "completed", {
+    save("stopped" if stopped else "completed", {
         "final_clips": final_clips, "final_video": final_clips[0]["path"] if final_clips else None,
         "subtitle_file": subtitle_file,
     })
@@ -1168,12 +2172,12 @@ def write_section_srts(project_dir: Any, sections: list[str], ordered: list[dict
 def write_project_srt(project_dir: Any, sections: list[str], ordered: list[dict], prefix: str,
                       font_size: int, width: int, height: int, poetry: bool) -> str:
     """One SRT for the whole project (same pages as burned into the section videos)."""
-    chars, lines = layout_for(width, height, font_size)
+    chars, lines_l = layout_for(width, height, font_size)
     offset = 0.0
     number = 1
     blocks: list[str] = []
     for text, entry in zip(sections, ordered):
-        pages = paginate_text(text, chars, lines, preserve_lines=poetry)
+        pages = paginate_text(text, chars, lines_l, preserve_lines=poetry)
         for page, (start, end) in zip(pages, page_timings(pages, entry["duration"])):
             blocks.append(f"{number}\n{_srt_time(start + offset)} --> {_srt_time(end + offset)}\n{page}")
             number += 1

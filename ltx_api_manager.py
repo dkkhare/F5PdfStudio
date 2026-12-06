@@ -27,6 +27,8 @@ HEALTH_FAILURE_LIMIT = 3
 HEALTH_TIMEOUT = 15
 POLL_INTERVAL = 5.0
 _worker_db_lock = threading.RLock()
+_submit_lock = threading.Lock()
+_inflight_requests: set[str] = set()
 
 
 def _connect() -> sqlite3.Connection:
@@ -686,28 +688,38 @@ def generate_ltx_api_video(
     if video_file is not None and not video_file.is_file():
         raise FileNotFoundError(f"Reference video not found: {video_file}")
 
-    worker = _wait_for_worker(workflow_name, wait_seconds=min(timeout, 1800), on_status=on_status)
-    worker_id = int(worker["id"])
-    base = worker["base_url"]
-    key = worker["api_key"]
-    job_id = ""
     destination = Path(output_path)
     destination.parent.mkdir(parents=True, exist_ok=True)
+    request_key = f"{destination.resolve()}::{audio_file.resolve()}"
 
-    # F5PdfStudio is an API client: the registered ComfyUI workflow owns
-    # all generation settings (FPS, frame count, duration, resolution, model,
-    # sampler, CFG, seed and node wiring). Do not inspect or rewrite its graph.
-    # The gateway accepts the registered workflow name plus optional prompt
-    # and the uploaded media files.
-    fields: dict[str, Any] = {
-        "workflow": str(worker["workflow_name"]),
-        "wait": "false",
-        "timeout": str(int(timeout)),
-    }
-    if str(prompt or "").strip():
-        fields["prompt"] = str(prompt).strip()
+    with _submit_lock:
+        if request_key in _inflight_requests:
+            raise RuntimeError(
+                f"Generation already in progress for {destination.name}; skipping duplicate API call."
+            )
+        _inflight_requests.add(request_key)
 
+    worker_id: int | None = None
     try:
+        worker = _wait_for_worker(workflow_name, wait_seconds=min(timeout, 1800), on_status=on_status)
+        worker_id = int(worker["id"])
+        base = worker["base_url"]
+        key = worker["api_key"]
+        job_id = ""
+
+        # F5PdfStudio is an API client: the registered ComfyUI workflow owns
+        # all generation settings (FPS, frame count, duration, resolution, model,
+        # sampler, CFG, seed and node wiring). Do not inspect or rewrite its graph.
+        # The gateway accepts the registered workflow name plus optional prompt
+        # and the uploaded media files.
+        fields: dict[str, Any] = {
+            "workflow": str(worker["workflow_name"]),
+            "wait": "false",
+            "timeout": str(int(timeout)),
+        }
+        if str(prompt or "").strip():
+            fields["prompt"] = str(prompt).strip()
+
         if on_status:
             on_status(f"Submitting generation to LTX API worker {worker_id}...")
         with ExitStack() as stack:
@@ -779,4 +791,7 @@ def generate_ltx_api_video(
             "The remote job may still be running."
         )
     finally:
-        _release_worker(worker_id)
+        with _submit_lock:
+            _inflight_requests.discard(request_key)
+        if worker_id is not None:
+            _release_worker(worker_id)

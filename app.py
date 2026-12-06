@@ -122,6 +122,7 @@ def refresh_voicestudio_voice_choices():
     except Exception as exc:
         return gr.Dropdown(choices=["default"], value="default", label=f"VoiceStudio voice/profile ID (API unavailable: {exc})")
 
+
 def refresh_voicebox_profile_choices():
     try:
         profiles = list_voicebox_profiles()
@@ -186,6 +187,7 @@ def prepare_project(project_name, book_name, part_number, author_name):
 
 MIN_TTS_SECTION_CHARS = 300
 
+
 def _safe_max_characters(value, default=1200):
     try:
         value = int(value)
@@ -249,7 +251,7 @@ def open_selected_project(selection):
         state.get("subtitle_font", "Nirmala UI"), int(state.get("subtitle_font_size", 28)), state.get("video_transition", "Crossfade"), float(state.get("video_transition_duration", 0.4)),
         "Ready", state.get("wan_checkpoint", ""), state.get("wan_task", "t2v-A14B"), state.get("wan_prompt", ""), state.get("wan_status", ""),
         state.get("wan_size", "480*832"), int(state.get("wan_frame_num", 17)), int(state.get("wan_steps", 8)), int(state.get("wan_seed", -1)), int(state.get("wan_audio_section", 1)),
-        state.get("ltx_status", "Ready"), state.get("ltx_mode", "t2v_i2v_single"), state.get("ltx_prompt", ""), float(state.get("ltx_duration", 5.0)), DEFAULT_VIDEO_FPS,
+        "Ready", state.get("ltx_mode", "t2v_i2v_single"), state.get("ltx_prompt", ""), float(state.get("ltx_duration", 5.0)), DEFAULT_VIDEO_FPS,
     )
 
 
@@ -333,18 +335,10 @@ def _copy_project_asset(source, project_directory: Path, stem: str) -> str:
 # Text helpers
 # ================================================================
 
-def remove_page_markers(
-    text: str,
-) -> str:
-    """
-    Remove internal PDF/Word location markers before Ollama or TTS.
-    """
-
+def remove_page_markers(text: str) -> str:
     lines = []
-
     for line in str(text).splitlines():
         stripped = line.strip()
-
         if re.fullmatch(
             r"=+\s*(PDF PAGE|WORD BLOCK|"
             r"WORD EMBEDDED IMAGE)\s+\d+\s*=+",
@@ -352,9 +346,7 @@ def remove_page_markers(
             flags=re.IGNORECASE,
         ):
             continue
-
         lines.append(line)
-
     return "\n".join(lines)
 
 
@@ -371,32 +363,13 @@ def extract_uploaded_document(
     progress=gr.Progress(),
 ):
     if not uploaded_file:
-        raise gr.Error(
-            "Please upload a PDF or Word document."
-        )
-
-    document_path = Path(
-        uploaded_file
-    )
-
+        raise gr.Error("Please upload a PDF or Word document.")
+    document_path = Path(uploaded_file)
     if not document_path.exists():
-        raise gr.Error(
-            "The uploaded document was not found:\n"
-            f"{document_path}"
-        )
-
-    extension = (
-        document_path.suffix.lower()
-    )
-
-    if extension not in {
-        ".pdf",
-        ".docx",
-        ".doc",
-    }:
-        raise gr.Error(
-            "Upload a PDF, DOCX or DOC document."
-        )
+        raise gr.Error(f"The uploaded document was not found:\n{document_path}")
+    extension = document_path.suffix.lower()
+    if extension not in {".pdf", ".docx", ".doc"}:
+        raise gr.Error("Upload a PDF, DOCX or DOC document.")
 
     control = pipeline.get_control("extract")
     control.clear()
@@ -409,19 +382,9 @@ def extract_uploaded_document(
     done_numbers = {item.get("number") for item in results_done if item.get("number") is not None}
     new_results = []
 
-    def extraction_progress(
-        current,
-        total,
-        location,
-    ):
-        control.checkpoint()  # Pause / Stop act only between pages or blocks
-        progress(
-            current / max(1, total),
-            desc=(
-                f"Reading {location} "
-                f"({current}/{total})"
-            ),
-        )
+    def extraction_progress(current, total, location):
+        control.checkpoint()
+        progress(current / max(1, total), desc=f"Reading {location} ({current}/{total})")
 
     def keep_result(entry):
         new_results.append(entry)
@@ -432,31 +395,18 @@ def extract_uploaded_document(
     try:
         fresh = extract_document_content(
             document_path=document_path,
-            selection_range=(
-                selection_range or ""
-            ),
-            ocr_language=(
-                ocr_language or "hin+eng"
-            ),
+            selection_range=(selection_range or ""),
+            ocr_language=(ocr_language or "hin+eng"),
             dpi=int(ocr_dpi),
-            include_word_image_ocr=bool(
-                include_word_image_ocr
-            ),
-            progress_callback=(
-                extraction_progress
-            ),
+            include_word_image_ocr=bool(include_word_image_ocr),
+            progress_callback=extraction_progress,
             skip_numbers=done_numbers or None,
             on_result=keep_result,
         )
-
     except pipeline.StageStopped:
         stopped = True
-
     except Exception as error:
-        raise gr.Error(
-            "Document extraction failed:\n"
-            f"{error}"
-        ) from error
+        raise gr.Error(f"Document extraction failed:\n{error}") from error
 
     if stopped:
         finished = len(results_done) + len(new_results)
@@ -471,150 +421,58 @@ def extract_uploaded_document(
     _cache_clear(cache_file)
 
     if not results:
-        raise gr.Error(
-            "No text was extracted from the document."
-        )
+        raise gr.Error("No text was extracted from the document.")
 
     extracted_parts = []
     method_counts = {}
-
     for result in results:
-        location = str(
-            result.get(
-                "location",
-                "Document content",
-            )
-        )
-
-        method = str(
-            result.get(
-                "method",
-                "Text extraction",
-            )
-        )
-
-        content = str(
-            result.get(
-                "text",
-                "",
-            )
-        ).strip()
-
+        location = str(result.get("location", "Document content"))
+        method = str(result.get("method", "Text extraction"))
+        content = str(result.get("text", "")).strip()
         if not content:
             continue
+        method_counts[method] = method_counts.get(method, 0) + 1
+        extracted_parts.append(f"===== {location.upper()} =====\n{content}")
 
-        method_counts[method] = (
-            method_counts.get(
-                method,
-                0,
-            )
-            + 1
-        )
-
-        extracted_parts.append(
-            f"===== {location.upper()} =====\n"
-            f"{content}"
-        )
-
-    extracted_text = "\n\n".join(
-        extracted_parts
-    ).strip()
-
+    extracted_text = "\n\n".join(extracted_parts).strip()
     if not extracted_text:
-        raise gr.Error(
-            "Document processing completed, but "
-            "no readable text was found."
-        )
+        raise gr.Error("Document processing completed, but no readable text was found.")
 
     status_lines = [
         "Document extraction completed.",
         f"File type: {extension}",
-        (
-            f"Content blocks: "
-            f"{len(extracted_parts)}"
-        ),
-        (
-            f"Characters extracted: "
-            f"{len(extracted_text):,}"
-        ),
+        f"Content blocks: {len(extracted_parts)}",
+        f"Characters extracted: {len(extracted_text):,}",
     ]
-
-    for method, count in (
-        method_counts.items()
-    ):
-        status_lines.append(
-            f"{method}: {count}"
-        )
-
-    status_lines.append(
-        "\nReview and correct the extracted text."
-    )
-
-    return (
-        extracted_text,
-        "\n".join(status_lines),
-    )
+    for method, count in method_counts.items():
+        status_lines.append(f"{method}: {count}")
+    status_lines.append("\nReview and correct the extracted text.")
+    return extracted_text, "\n".join(status_lines)
 
 
 # ================================================================
 # Ordinary text processing
 # ================================================================
 
-def prepare_clean_text(
-    extracted_text,
-):
-    if not extracted_text:
-        raise gr.Error(
-            "There is no text to clean."
-        )
-
-    if not str(
-        extracted_text
-    ).strip():
-        raise gr.Error(
-            "The extracted text is empty."
-        )
-
-    cleaned = remove_page_markers(
-        extracted_text
-    )
-
-    cleaned = clean_text(
-        cleaned
-    )
-
+def prepare_clean_text(extracted_text):
+    if not extracted_text or not str(extracted_text).strip():
+        raise gr.Error("There is no text to clean.")
+    cleaned = clean_text(remove_page_markers(extracted_text))
     status = (
         "Text cleaned successfully.\n"
         f"Characters: {len(cleaned):,}\n"
         "PDF/Word location markers and invisible extraction artifacts were removed. "
         "Headings, paragraph boundaries, poetry line breaks and punctuation were preserved."
     )
-
     return cleaned, status
 
 
-def analyse_chapters(
-    corrected_text,
-    maximum_characters,
-    book_type,
-):
+def analyse_chapters(corrected_text, maximum_characters, book_type):
     if not corrected_text:
-        raise gr.Error(
-            "There is no text to analyse."
-        )
-
-    corrected_text = remove_page_markers(
-        corrected_text
-    )
-
-    corrected_text = clean_text(
-        corrected_text
-    )
-
+        raise gr.Error("There is no text to analyse.")
+    corrected_text = clean_text(remove_page_markers(corrected_text))
     if not corrected_text:
-        raise gr.Error(
-            "There is no usable text to analyse."
-        )
+        raise gr.Error("There is no usable text to analyse.")
 
     chapter_sections = split_document_into_tts_chapters(
         corrected_text,
@@ -623,45 +481,21 @@ def analyse_chapters(
     )
     all_sections = []
     preview_parts = []
-
     for chapter in chapter_sections:
         chapter_title = chapter["title"]
         sections = chapter["sections"]
-
-        preview_parts.append(
-            f"========== {chapter_title} =========="
-        )
-
+        preview_parts.append(f"========== {chapter_title} ==========")
         for section in sections:
-            all_sections.append(
-                section
-            )
+            all_sections.append(section)
+            preview_parts.append(f"\n--- SECTION {len(all_sections):04d} ---\n{section}")
 
-            preview_parts.append(
-                f"\n--- SECTION "
-                f"{len(all_sections):04d} ---\n"
-                f"{section}"
-            )
-
-    preview = "\n\n".join(
-        preview_parts
-    )
-
-    largest_section = max(
-        (
-            len(section)
-            for section in all_sections
-        ),
-        default=0,
-    )
-
+    preview = "\n\n".join(preview_parts)
+    largest_section = max((len(section) for section in all_sections), default=0)
     status = (
         "Text analysis completed.\n"
         f"Chapters detected: {len(chapter_sections)}\n"
-        f"TTS sections prepared: "
-        f"{len(all_sections)}\n"
-        f"Largest section: "
-        f"{largest_section} characters\n"
+        f"TTS sections prepared: {len(all_sections)}\n"
+        f"Largest section: {largest_section} characters\n"
         + (
             f"Drama target: {int(maximum_characters)} characters; "
             "complete dialogues are preserved up to 2000 characters."
@@ -669,7 +503,6 @@ def analyse_chapters(
             else f"Maximum characters per section: {int(maximum_characters)}"
         )
     )
-
     return preview, status
 
 
@@ -678,7 +511,7 @@ def analyse_chapters(
 # ================================================================
 
 def check_ollama_from_ui():
-    ready, message = check_ollama()
+    _ready, message = check_ollama()
     return message
 
 
@@ -691,34 +524,23 @@ def ollama_correct_text(
     progress=gr.Progress(track_tqdm=False),
 ):
     text = (extracted_text or "").strip()
-
     if not text:
         raise gr.Error("There is no extracted text to correct.")
-
     model = (ollama_model or "qwen3:1.7b").strip()
-
     try:
         chunk_size = int(correction_chunk_size or 700)
     except (TypeError, ValueError):
         chunk_size = 700
-
     chunk_size = max(500, min(chunk_size, 1200))
 
-    progress(
-        0.01,
-        desc="Releasing F5-TTS GPU memory…",
-    )
-
-    # The RTX 3050 has 4 GB VRAM.  Keeping F5-TTS loaded forces Ollama to CPU.
+    progress(0.01, desc="Releasing F5-TTS GPU memory…")
     try:
         unload_model()
     except Exception:
         pass
-
     try:
         import gc
         import torch
-
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -727,29 +549,14 @@ def ollama_correct_text(
         pass
 
     progress(0.03, desc="Starting Ollama correction…")
-
-    # One monotonic progress bar for the entire correction job. The
-    # fraction advances only when a complete text section starts/finishes;
-    # status-only callbacks (validation, retries, pause) never reset or pulse it.
     progress_state = {"fraction": 0.04}
 
     def update_progress(message, current=None, total=None):
         if current is not None and total:
-            section_fraction = min(
-                max(float(current) / float(total), 0.0),
-                1.0,
-            )
+            section_fraction = min(max(float(current) / float(total), 0.0), 1.0)
             fraction = 0.04 + (0.92 * section_fraction)
-            progress_state["fraction"] = max(
-                progress_state["fraction"],
-                fraction,
-            )
-        fraction = progress_state["fraction"]
-
-        progress(
-            fraction,
-            desc=str(message),
-        )
+            progress_state["fraction"] = max(progress_state["fraction"], fraction)
+        progress(progress_state["fraction"], desc=str(message))
 
     control = pipeline.get_control("correct")
     control.clear()
@@ -778,39 +585,21 @@ def ollama_correct_text(
             on_chunk=save_chunk,
         )
         _cache_clear(cache_file)
-
         warnings = get_last_correction_warnings()
-
-        if warnings:
-            warning_report = "\n".join(
-                f"• {warning}" for warning in warnings
-            )
-
-            status = (
-                "Correction completed with warnings.\n\n"
-                f"{warning_report}"
-            )
-        else:
-            status = "Ollama correction completed successfully."
-
-        progress(
-            1.0,
-            desc="Correction completed.",
+        status = (
+            "Correction completed with warnings.\n\n" + "\n".join(f"• {w}" for w in warnings)
+            if warnings
+            else "Ollama correction completed successfully."
         )
-
+        progress(1.0, desc="Correction completed.")
         return corrected, status
-
     except pipeline.StageStopped:
         return gr.update(), (
             f"Correction stopped after the current section ({len(resume_chunks)}/{chunk_state['count'] or '?'} done). "
             "The text above is unchanged. Press the correct button again to resume from the next section."
         )
-
     except Exception as exc:
-        raise gr.Error(
-            "Ollama correction failed:\n"
-            f"{exc}"
-        ) from exc
+        raise gr.Error(f"Ollama correction failed:\n{exc}") from exc
 
 
 # ================================================================
@@ -818,10 +607,11 @@ def ollama_correct_text(
 # ================================================================
 
 def gemini_correct_text_ui(text, model, language, book_type, chunk_size, api_key, progress=gr.Progress()):
-    if not str(text or '').strip():
-        raise gr.Error('There is no text to correct.')
-    if not str(api_key or '').strip() and not os.getenv('GEMINI_API_KEY'):
-        raise gr.Error('Enter a Gemini API key or set GEMINI_API_KEY in Windows environment variables.')
+    if not str(text or "").strip():
+        raise gr.Error("There is no text to correct.")
+    if not str(api_key or "").strip() and not os.getenv("GEMINI_API_KEY"):
+        raise gr.Error("Enter a Gemini API key or set GEMINI_API_KEY in Windows environment variables.")
+
     def correction_progress(current, total, description):
         progress(current / max(1, total), desc=description)
 
@@ -840,8 +630,8 @@ def gemini_correct_text_ui(text, model, language, book_type, chunk_size, api_key
     try:
         corrected, warnings = correct_hindi_text(
             text, model=str(model or GEMINI_DEFAULT_TEXT_CORRECTION_MODEL),
-            language=str(language or 'Hindi/English'), book_type=str(book_type or 'Others'),
-            chunk_size=int(chunk_size or 1200), api_key=str(api_key or '').strip() or None,
+            language=str(language or "Hindi/English"), book_type=str(book_type or "Others"),
+            chunk_size=int(chunk_size or 1200), api_key=str(api_key or "").strip() or None,
             progress=correction_progress,
             control=lambda: control.checkpoint(lambda message: progress(0.5, desc=message)),
             resume_chunks=resume_chunks, on_chunk=save_chunk,
@@ -853,51 +643,34 @@ def gemini_correct_text_ui(text, model, language, book_type, chunk_size, api_key
             "The text above is unchanged. Press the correct button again to resume."
         )
     except Exception as exc:
-        raise gr.Error(f'Gemini text correction failed:\n{exc}') from exc
-    status = 'Gemini correction completed successfully.' if not warnings else 'Gemini correction completed with warnings.\n\n' + '\n'.join('• '+w for w in warnings)
+        raise gr.Error(f"Gemini text correction failed:\n{exc}") from exc
+
+    status = (
+        "Gemini correction completed successfully."
+        if not warnings
+        else "Gemini correction completed with warnings.\n\n" + "\n".join("• " + w for w in warnings)
+    )
     return corrected, status
+
 
 # ================================================================
 # Ollama chapter detection
 # ================================================================
 
-def ollama_detect_chapters(
-    corrected_text,
-    ollama_model,
-    book_type,
-    progress=gr.Progress(),
-):
+def ollama_detect_chapters(corrected_text, ollama_model, book_type, progress=gr.Progress()):
     if not corrected_text:
-        raise gr.Error(
-            "There is no text to analyse."
-        )
-
-    text_for_analysis = remove_page_markers(
-        corrected_text
-    ).strip()
-
+        raise gr.Error("There is no text to analyse.")
+    text_for_analysis = remove_page_markers(corrected_text).strip()
     if not text_for_analysis:
-        raise gr.Error(
-            "There is no usable text to analyse."
-        )
-
+        raise gr.Error("There is no usable text to analyse.")
     try:
         unload_model()
-
     except Exception:
         pass
 
-    def update_progress(
-        message,
-        current=None,
-        total=None,
-    ):
+    def update_progress(message, current=None, total=None):
         progress(
-            (
-                float(current) / max(1.0, float(total))
-                if current is not None and total
-                else 0.05
-            ),
+            (float(current) / max(1.0, float(total)) if current is not None and total else 0.05),
             desc=str(message),
         )
 
@@ -906,31 +679,16 @@ def ollama_detect_chapters(
             text=text_for_analysis,
             model=ollama_model,
             chunk_size=1800,
-            progress_callback=(
-                update_progress
-            ),
+            progress_callback=update_progress,
             book_type=book_type or "Others",
         )
-
-        report = format_chapter_report(
-            chapter_data
-        )
-
+        return format_chapter_report(chapter_data)
     except Exception as error:
-        raise gr.Error(
-            "Ollama chapter detection failed:\n"
-            f"{error}"
-        ) from error
-
-    return report
+        raise gr.Error(f"Ollama chapter detection failed:\n{error}") from error
 
 
-def unload_ollama_from_ui(
-    ollama_model,
-):
-    _success, message = unload_ollama_model(
-        ollama_model
-    )
+def unload_ollama_from_ui(ollama_model):
+    _success, message = unload_ollama_model(ollama_model)
     return message
 
 
@@ -939,60 +697,63 @@ def unload_ollama_from_ui(
 # ================================================================
 
 def check_gemini_from_ui(api_key):
-    return check_gemini(str(api_key or '').strip() or None)
+    return check_gemini(str(api_key or "").strip() or None)
+
 
 def start_gemini_audio(corrected_text, project_name, book_name, part_number, author_name, book_type, api_key, tts_model, tts_voice, style_prompt, chunk_size, replicated_voice_id=""):
-    """Gemini TTS, section by section, into the shared project audio folder (<book>_<part>_<nnn>.wav)."""
-    if not str(corrected_text or '').strip():
-        raise gr.Error('Corrected/extracted text is empty.')
-    if not str(project_name or '').strip():
-        raise gr.Error('Open/create a project first.')
-    if not str(book_name or '').strip() or not str(part_number or '').strip():
-        raise gr.Error('Book name and Part number are required.')
-    if not str(api_key or '').strip() and not os.getenv('GEMINI_API_KEY'):
-        raise gr.Error('Enter a Gemini API key or set GEMINI_API_KEY in Windows environment variables.')
+    if not str(corrected_text or "").strip():
+        raise gr.Error("Corrected/extracted text is empty.")
+    if not str(project_name or "").strip():
+        raise gr.Error("Open/create a project first.")
+    if not str(book_name or "").strip() or not str(part_number or "").strip():
+        raise gr.Error("Book name and Part number are required.")
+    if not str(api_key or "").strip() and not os.getenv("GEMINI_API_KEY"):
+        raise gr.Error("Enter a Gemini API key or set GEMINI_API_KEY in Windows environment variables.")
     _msg, project_dir_text = open_or_create_project(project_name, book_name, part_number, author_name)
     project_dir = Path(project_dir_text)
-    sections = _video_sections(project_dir, corrected_text, max(500, min(int(chunk_size or 1800), 3000)), book_type or 'Others')
+    sections = _video_sections(project_dir, corrected_text, max(500, min(int(chunk_size or 1800), 3000)), book_type or "Others")
     if not sections:
-        raise gr.Error('No audio sections could be prepared.')
+        raise gr.Error("No audio sections could be prepared.")
     pipeline.migrate_legacy_audio(project_dir)
-    control = pipeline.get_control('gemini')
+    control = pipeline.get_control("gemini")
     control.clear()
     total = len(sections)
     events = queue.Queue()
     box = {}
-    pipeline.update_stage(project_dir, 'audio', 'running', done=0, total=total, engine='gemini', message='Gemini TTS started.')
+    pipeline.update_stage(project_dir, "audio", "running", done=0, total=total, engine="gemini", message="Gemini TTS started.")
 
     def notify(message):
         events.put(str(message))
 
     def on_section(index, count, path):
-        pipeline.update_stage(project_dir, 'audio', 'running', done=index, total=count, engine='gemini',
-                              message=f'Section {index}/{count} finished: {Path(path).name}')
-        events.put(f'Completed audio section {index}/{count}: {Path(path).name}')
+        pipeline.update_stage(
+            project_dir, "audio", "running", done=index, total=count, engine="gemini",
+            message=f"Section {index}/{count} finished: {Path(path).name}",
+        )
+        events.put(f"Completed audio section {index}/{count}: {Path(path).name}")
 
     def worker():
         try:
-            box['result'] = generate_tts_sections(
+            box["result"] = generate_tts_sections(
                 sections, project_dir, voice=str(tts_voice or GEMINI_DEFAULT_TTS_VOICE),
                 model=str(tts_model or GEMINI_DEFAULT_TTS_MODEL),
-                style_prompt=str(style_prompt or '').strip() or 'Natural Hindi audiobook narration. Clear diction, warm, expressive, steady pace.',
-                api_key=str(api_key or '').strip() or None, replicated_voice_id=str(replicated_voice_id or ''),
+                style_prompt=str(style_prompt or "").strip() or "Natural Hindi audiobook narration. Clear diction, warm, expressive, steady pace.",
+                api_key=str(api_key or "").strip() or None, replicated_voice_id=str(replicated_voice_id or ""),
                 progress=lambda index, count, message: events.put(str(message)),
                 file_for=lambda index: pipeline.audio_section_path(project_dir, index),
-                combined_path=project_dir / f'{pipeline.prefix_for(project_dir)}_gemini_audiobook.wav',
-                control=lambda: control.checkpoint(notify), on_section=on_section)
+                combined_path=project_dir / f"{pipeline.prefix_for(project_dir)}_gemini_audiobook.wav",
+                control=lambda: control.checkpoint(notify), on_section=on_section,
+            )
         except pipeline.StageStopped:
-            box['stopped'] = True
+            box["stopped"] = True
         except BaseException as exc:
-            box['error'] = exc
+            box["error"] = exc
         finally:
             events.put(None)
 
     threading.Thread(target=worker, daemon=True).start()
     started = time.monotonic()
-    yield 'Gemini TTS started...', None
+    yield "Gemini TTS started...", None
     while True:
         try:
             message = events.get(timeout=1.0)
@@ -1001,67 +762,92 @@ def start_gemini_audio(corrected_text, project_name, book_name, part_number, aut
         if message is None:
             break
         yield f"{message}\nElapsed: {time.strftime('%H:%M:%S', time.gmtime(time.monotonic() - started))}", gr.update()
-    if 'error' in box:
-        pipeline.update_stage(project_dir, 'audio', 'failed', total=total, engine='gemini', message=str(box['error'])[:300])
-        raise gr.Error(f"Gemini TTS failed:\n{box['error']}") from box['error']
-    if box.get('stopped'):
-        done_files = sorted(p for p in pipeline.audio_directory(project_dir).glob(f'{pipeline.prefix_for(project_dir)}_*.wav'))
-        pipeline.update_stage(project_dir, 'audio', 'stopped', done=len(done_files), total=total, engine='gemini',
-                              message=f'Stopped after section {len(done_files)}/{total}. Generate again to resume.')
-        yield (f'Gemini TTS stopped after the current section ({len(done_files)}/{total} done). '
-               'Press Generate again to resume from the next section.'), None
+    if "error" in box:
+        pipeline.update_stage(project_dir, "audio", "failed", total=total, engine="gemini", message=str(box["error"])[:300])
+        raise gr.Error(f"Gemini TTS failed:\n{box['error']}") from box["error"]
+    if box.get("stopped"):
+        done_files = sorted(p for p in pipeline.audio_directory(project_dir).glob(f"{pipeline.prefix_for(project_dir)}_*.wav"))
+        pipeline.update_stage(
+            project_dir, "audio", "stopped", done=len(done_files), total=total, engine="gemini",
+            message=f"Stopped after section {len(done_files)}/{total}. Generate again to resume.",
+        )
+        yield (
+            f"Gemini TTS stopped after the current section ({len(done_files)}/{total} done). "
+            "Press Generate again to resume from the next section."
+        ), None
         return
-    section_files, combined_files = box['result']
+    section_files, combined_files = box["result"]
     combined = combined_files[0] if combined_files else None
-    pipeline.update_stage(project_dir, 'audio', 'completed', done=total, total=total, engine='gemini',
-                          message=f'All {total} section audio files are in sections/.')
-    status = f'Gemini TTS completed. {len(section_files)} section(s).\nOutput: {combined}'
-    save_project_state(project_dir, {'gemini_audio_status': status, 'gemini_tts_model': str(tts_model or GEMINI_DEFAULT_TTS_MODEL), 'gemini_tts_voice': str(tts_voice or GEMINI_DEFAULT_TTS_VOICE), 'gemini_audio_file': str(combined) if combined else None})
+    pipeline.update_stage(
+        project_dir, "audio", "completed", done=total, total=total, engine="gemini",
+        message=f"All {total} section audio files are in sections/.",
+    )
+    status = f"Gemini TTS completed. {len(section_files)} section(s).\nOutput: {combined}"
+    save_project_state(project_dir, {
+        "gemini_audio_status": status,
+        "gemini_tts_model": str(tts_model or GEMINI_DEFAULT_TTS_MODEL),
+        "gemini_tts_voice": str(tts_voice or GEMINI_DEFAULT_TTS_VOICE),
+        "gemini_audio_file": str(combined) if combined else None,
+    })
     yield status, str(combined) if combined else None
 
 
 def start_gemini_video(corrected_text, project_name, book_name, part_number, author_name, api_key, veo_model, resolution, aspect_ratio, prompt, reference_image, generated_audio=None,
                        burn_text=True, output_resolution="1920x1080", subtitle_font="Nirmala UI", subtitle_font_size=28, max_clip_minutes=10.0):
-    """Gemini Veo, section by section; the section audio replaces Veo's audio, the text is burned in."""
-    if not str(project_name or '').strip():
-        raise gr.Error('Open/create a project first.')
-    if not str(book_name or '').strip() or not str(part_number or '').strip():
-        raise gr.Error('Book name and Part number are required.')
-    if not str(api_key or '').strip() and not os.getenv('GEMINI_API_KEY'):
-        raise gr.Error('Enter a Gemini API key or set GEMINI_API_KEY in Windows environment variables.')
+    if not str(project_name or "").strip():
+        raise gr.Error("Open/create a project first.")
+    if not str(book_name or "").strip() or not str(part_number or "").strip():
+        raise gr.Error("Book name and Part number are required.")
+    if not str(api_key or "").strip() and not os.getenv("GEMINI_API_KEY"):
+        raise gr.Error("Enter a Gemini API key or set GEMINI_API_KEY in Windows environment variables.")
     _msg, project_dir_text = open_or_create_project(project_name, book_name, part_number, author_name)
     project_dir = Path(project_dir_text)
     sections = _video_sections(project_dir, corrected_text)
     if not sections:
-        raise gr.Error('No video sections could be prepared.')
-    image_copy = _copy_project_asset(reference_image, project_dir, 'gemini_veo_reference') if reference_image else ''
-    settings = {'model': str(veo_model or GEMINI_DEFAULT_VEO_MODEL), 'resolution': str(resolution or '720p'),
-                'aspect_ratio': str(aspect_ratio or '16:9'), 'prompt': str(prompt or ''), 'image': image_copy,
-                'generated_audio': str(generated_audio or '')}
-    base_prompt = str(prompt or '').strip()
+        raise gr.Error("No video sections could be prepared.")
+    image_copy = _copy_project_asset(reference_image, project_dir, "gemini_veo_reference") if reference_image else ""
+    settings = {
+        "model": str(veo_model or GEMINI_DEFAULT_VEO_MODEL), "resolution": str(resolution or "720p"),
+        "aspect_ratio": str(aspect_ratio or "16:9"), "prompt": str(prompt or ""), "image": image_copy,
+        "generated_audio": str(generated_audio or ""),
+    }
+    base_prompt = str(prompt or "").strip()
 
     def generate_one(index, section_text, destination, audio_file):
-        prompt_text = base_prompt or ('Create a cinematic historical scene inspired by this book excerpt. No on-screen text; realistic movement and lighting.\n' + section_text[:2500])
-        result = generate_veo_video(prompt_text, destination, model=str(veo_model or GEMINI_DEFAULT_VEO_MODEL), resolution=str(resolution or '720p'), aspect_ratio=str(aspect_ratio or '16:9'), api_key=str(api_key or '').strip() or None, image_path=image_copy or None, progress=lambda *args: None)
-        if audio_file is None and generated_audio:  # no section audio: use the single uploaded audio instead
-            muxed = destination.with_name(destination.stem + '_audio.mp4')
+        prompt_text = base_prompt or (
+            "Create a cinematic historical scene inspired by this book excerpt. No on-screen text; realistic movement and lighting.\n"
+            + section_text[:2500]
+        )
+        result = generate_veo_video(
+            prompt_text, destination, model=str(veo_model or GEMINI_DEFAULT_VEO_MODEL),
+            resolution=str(resolution or "720p"), aspect_ratio=str(aspect_ratio or "16:9"),
+            api_key=str(api_key or "").strip() or None, image_path=image_copy or None, progress=lambda *args: None,
+        )
+        if audio_file is None and generated_audio:
+            muxed = destination.with_name(destination.stem + "_audio.mp4")
             mux_external_audio(result, str(generated_audio), muxed)
             muxed.replace(destination)
         return destination
 
     def runner(notify):
         return _remote_video_sections(
-            engine='gemini_veo', project_dir=project_dir, sections=sections, settings=settings, generator=generate_one,
+            engine="gemini_veo", project_dir=project_dir, sections=sections, settings=settings, generator=generate_one,
             mux_audio=True, require_audio=False, burn=burn_text, resolution=output_resolution,
-            font_name=subtitle_font, font_size=subtitle_font_size, max_clip_minutes=max_clip_minutes, notify=notify)
+            font_name=subtitle_font, font_size=subtitle_font_size, max_clip_minutes=max_clip_minutes,
+            book_name=str(book_name or ""), author_name=str(author_name or ""), notify=notify,
+        )
 
     def finalize(result):
         preview, downloads = _video_outputs(result)
-        status = _video_status_text('Gemini Veo', result, 'The section audio replaces Veo audio; Veo does not lip-sync to it.')
-        save_project_state(project_dir, {'gemini_video_status': status, 'gemini_veo_model': str(veo_model or GEMINI_DEFAULT_VEO_MODEL), 'gemini_video_file': preview})
+        status = _video_status_text("Gemini Veo", result, "The section audio replaces Veo audio; Veo does not lip-sync to it.")
+        save_project_state(project_dir, {
+            "gemini_video_status": status,
+            "gemini_veo_model": str(veo_model or GEMINI_DEFAULT_VEO_MODEL),
+            "gemini_video_file": preview,
+        })
         return status, preview, downloads
 
-    yield from _live_video_job('Gemini Veo', runner, finalize)
+    yield from _live_video_job("Gemini Veo", runner, finalize)
 
 
 # ================================================================
@@ -1071,221 +857,77 @@ def start_gemini_video(corrected_text, project_name, book_name, part_number, aut
 def check_installation():
     import sys
 
-    results = [
-        f"Python: {sys.version.split()[0]}"
-    ]
-
+    results = [f"Python: {sys.version.split()[0]}"]
     ffmpeg_path = locate_ffmpeg()
+    results.append(f"FFmpeg: Ready\n{ffmpeg_path}" if ffmpeg_path else "FFmpeg: NOT FOUND")
 
-    results.append(
-        (
-            f"FFmpeg: Ready\n{ffmpeg_path}"
-            if ffmpeg_path
-            else "FFmpeg: NOT FOUND"
-        )
+    _sadtalker_ready, sadtalker_message = check_sadtalker_installation(
+        sadtalker_directory=DEFAULT_SADTALKER_DIR,
+        environment_name=DEFAULT_SADTALKER_ENV,
     )
+    results.append("SadTalker: " + sadtalker_message)
 
-    _sadtalker_ready, sadtalker_message = (
-        check_sadtalker_installation(
-            sadtalker_directory=DEFAULT_SADTALKER_DIR,
-            environment_name=DEFAULT_SADTALKER_ENV,
-        )
-    )
-    results.append(
-        "SadTalker: " + sadtalker_message
-    )
-
-    tesseract_path = shutil.which(
-        "tesseract"
-    )
-
+    tesseract_path = shutil.which("tesseract")
     if not tesseract_path:
-        default_tesseract = Path(
-            r"C:\Program Files"
-            r"\Tesseract-OCR"
-            r"\tesseract.exe"
-        )
-
+        default_tesseract = Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
         if default_tesseract.exists():
-            tesseract_path = str(
-                default_tesseract
-            )
+            tesseract_path = str(default_tesseract)
+    results.append(f"Tesseract: Ready\n{tesseract_path}" if tesseract_path else "Tesseract: NOT FOUND")
 
-    results.append(
-        (
-            f"Tesseract: Ready\n"
-            f"{tesseract_path}"
-            if tesseract_path
-            else "Tesseract: NOT FOUND"
-        )
-    )
-
-    tessdata_path = Path(
-        DEFAULT_TESSDATA_DIRECTORY
-    )
-
+    tessdata_path = Path(DEFAULT_TESSDATA_DIRECTORY)
     for language_file, label in [
-        (
-            "hin.traineddata",
-            "Hindi OCR",
-        ),
-        (
-            "eng.traineddata",
-            "English OCR",
-        ),
-        (
-            "osd.traineddata",
-            "OCR orientation",
-        ),
+        ("hin.traineddata", "Hindi OCR"),
+        ("eng.traineddata", "English OCR"),
+        ("osd.traineddata", "OCR orientation"),
     ]:
-        available = (
-            tessdata_path
-            / language_file
-        ).exists()
+        available = (tessdata_path / language_file).exists()
+        results.append(f"{label}: " + ("Ready" if available else "NOT FOUND"))
 
-        results.append(
-            f"{label}: "
-            + (
-                "Ready"
-                if available
-                else "NOT FOUND"
-            )
-        )
-
-    try:
-        import fitz
-
-        results.append(
-            "PDF reader: Ready"
-        )
-
-    except Exception as error:
-        results.append(
-            f"PDF reader error: {error}"
-        )
-
-    try:
-        import docx
-
-        results.append(
-            "Word DOCX reader: Ready"
-        )
-
-    except Exception as error:
-        results.append(
-            f"Word DOCX reader error: {error}"
-        )
+    for mod_name, ok_label, err_prefix in [
+        ("fitz", "PDF reader: Ready", "PDF reader error"),
+        ("docx", "Word DOCX reader: Ready", "Word DOCX reader error"),
+        ("torch", None, "PyTorch error"),
+        ("f5_tts", "F5-TTS: Installed", "F5-TTS error"),
+    ]:
+        try:
+            mod = __import__(mod_name)
+            if mod_name == "torch":
+                results.append(f"PyTorch: {mod.__version__}")
+                cuda_available = mod.cuda.is_available()
+                results.append(f"CUDA available: {cuda_available}")
+                if cuda_available:
+                    results.append("GPU: " + mod.cuda.get_device_name(0))
+                    gpu_memory = mod.cuda.get_device_properties(0).total_memory / 1024**3
+                    results.append(f"GPU memory: {gpu_memory:.2f} GB")
+            elif ok_label:
+                results.append(ok_label)
+        except Exception as error:
+            results.append(f"{err_prefix}: {error}")
 
     try:
         import pytesseract
         from PIL import Image
-
-        results.append(
-            "Word image OCR: Ready"
-        )
-
+        results.append("Word image OCR: Ready")
     except Exception as error:
-        results.append(
-            f"Word image OCR error: {error}"
-        )
+        results.append(f"Word image OCR error: {error}")
 
-    libreoffice_candidates = [
-        shutil.which("soffice"),
-        shutil.which("libreoffice"),
+    libreoffice_path = next(
         (
-            r"C:\Program Files"
-            r"\LibreOffice"
-            r"\program"
-            r"\soffice.exe"
-        ),
-        (
-            r"C:\Program Files (x86)"
-            r"\LibreOffice"
-            r"\program"
-            r"\soffice.exe"
-        ),
-    ]
-
-    libreoffice_path = None
-
-    for candidate in (
-        libreoffice_candidates
-    ):
-        if not candidate:
-            continue
-
-        candidate_path = Path(
-            candidate
-        )
-
-        if candidate_path.exists():
-            libreoffice_path = (
-                candidate_path
+            Path(c)
+            for c in (
+                shutil.which("soffice"),
+                shutil.which("libreoffice"),
+                r"C:\Program Files\LibreOffice\program\soffice.exe",
+                r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
             )
-            break
-
+            if c and Path(c).exists()
+        ),
+        None,
+    )
     if libreoffice_path:
-        results.append(
-            "Legacy DOC conversion: Ready\n"
-            f"{libreoffice_path}"
-        )
+        results.append(f"Legacy DOC conversion: Ready\n{libreoffice_path}")
     else:
-        results.append(
-            "Legacy DOC conversion: LibreOffice "
-            "not found. PDF and DOCX still work."
-        )
-
-    try:
-        import torch
-
-        results.append(
-            f"PyTorch: {torch.__version__}"
-        )
-
-        cuda_available = (
-            torch.cuda.is_available()
-        )
-
-        results.append(
-            f"CUDA available: {cuda_available}"
-        )
-
-        if cuda_available:
-            results.append(
-                "GPU: "
-                + torch.cuda.get_device_name(
-                    0
-                )
-            )
-
-            gpu_memory = (
-                torch.cuda
-                .get_device_properties(0)
-                .total_memory
-                / 1024**3
-            )
-
-            results.append(
-                f"GPU memory: "
-                f"{gpu_memory:.2f} GB"
-            )
-
-    except Exception as error:
-        results.append(
-            f"PyTorch error: {error}"
-        )
-
-    try:
-        import f5_tts
-
-        results.append(
-            "F5-TTS: Installed"
-        )
-
-    except Exception as error:
-        results.append(
-            f"F5-TTS error: {error}"
-        )
+        results.append("Legacy DOC conversion: LibreOffice not found. PDF and DOCX still work.")
 
     try:
         results.append("Colab media server:\n" + check_colab_server(DEFAULT_COLAB_URL, ""))
@@ -1293,18 +935,11 @@ def check_installation():
         results.append(f"Colab media server check error: {error}")
 
     try:
-        ollama_ready, ollama_message = check_ollama()
-        results.append(
-            "Ollama: " + ollama_message
-        )
-
+        _ollama_ready, ollama_message = check_ollama()
+        results.append("Ollama: " + ollama_message)
     except Exception as error:
-        results.append(
-            f"Ollama check error: {error}"
-        )
+        results.append(f"Ollama check error: {error}")
 
-    # Keep the report resilient if a future service check returns a
-    # non-string value.
     return "\n\n".join(str(item) for item in results)
 
 
@@ -1350,9 +985,7 @@ def start_generation(
     ollama_model,
 ):
     if not corrected_text:
-        raise gr.Error(
-            "Extract and correct the document text first."
-        )
+        raise gr.Error("Extract and correct the document text first.")
 
     selected_engine = str(tts_engine or "f5tts").strip().lower()
     if selected_engine in {"sarvam", "fishspeech"}:
@@ -1376,15 +1009,13 @@ def start_generation(
         if not str(chatterbox_model_pack or "").strip():
             raise gr.Error("Select the installed Chatterbox Hindi model pack.")
     elif selected_engine == "gemini":
-        if not str(gemini_api_key or '').strip() and not os.getenv('GEMINI_API_KEY'):
+        if not str(gemini_api_key or "").strip() and not os.getenv("GEMINI_API_KEY"):
             raise gr.Error("Enter the Gemini API key.")
-        if not str(gemini_voice_id or '').strip():
+        if not str(gemini_voice_id or "").strip():
             raise gr.Error("Create/select a Gemini replicated voice ID first, or enter a prebuilt voice name such as Kore.")
 
     if not project_name:
-        raise gr.Error(
-            "Enter a project name."
-        )
+        raise gr.Error("Enter a project name.")
     if not str(book_name or "").strip() or not str(part_number or "").strip():
         raise gr.Error("Open/create a project with Book name and Part number first.")
     _project_message, project_directory_text = open_or_create_project(
@@ -1398,6 +1029,7 @@ def start_generation(
             )
         except Exception as exc:
             raise gr.Error(f"Could not save reference audio in the project:\n{exc}") from exc
+
     save_project_state(project_directory, {
         "extracted_text": str(corrected_text),
         "book_type": str(book_type or "Others"),
@@ -1412,8 +1044,8 @@ def start_generation(
         "chatterbox_language": str(chatterbox_language or DEFAULT_CHATTERBOX_LANGUAGE),
         "reference_audio": str(reference_audio) if reference_audio else None,
         "reference_transcript": str(reference_transcript),
-        "gemini_tts_model": str(gemini_model or ''),
-        "gemini_tts_voice_id": str(gemini_voice_id or ''),
+        "gemini_tts_model": str(gemini_model or ""),
+        "gemini_tts_voice_id": str(gemini_voice_id or ""),
         "audio_status": "Audio generation started.",
         "max_characters": int(maximum_characters),
         "device_choice": str(device_choice or "auto"),
@@ -1435,9 +1067,6 @@ def start_generation(
             "between sections and 450 ms between lines."
         )
 
-    # Audio Production must consume the exact section boundaries shown in Text Editor.
-    # Do not run the splitter again here: that was causing the editor's four-line
-    # Poetry sections to be regrouped into smaller sections before provider dispatch.
     section_pattern = re.compile(
         r"---\s*SECTION\s+\d+\s*---\s*(.*?)(?=\n\s*(?:---\s*SECTION\s+\d+\s*---|={5,}[^\n]*={5,})|\Z)",
         re.IGNORECASE | re.DOTALL,
@@ -1448,19 +1077,15 @@ def start_generation(
         if match.group(1).strip()
     ]
     if not sections:
-        # Backward-compatible fallback when the user has not clicked Detect Sections.
         sections = _video_sections(
             project_directory,
             corrected_text,
             maximum_characters,
             book_type,
         )
-
     if not sections:
-        raise gr.Error(
-            "No TTS sections could be prepared."
-        )
-    # Diagnostic shows the exact logical sections handed to generate_audiobook.
+        raise gr.Error("No TTS sections could be prepared.")
+
     section_diagnostic = [
         "TEXT EDITOR → AUDIO PROVIDER INPUT CHECK",
         f"Provider: {selected_engine}",
@@ -1475,18 +1100,11 @@ def start_generation(
             "-" * 48,
         ])
     section_diagnostic_text = "\n".join(section_diagnostic)
-
     section_weights = [max(1, len(section)) for section in sections]
-
-    largest_section = max(
-        len(section)
-        for section in sections
-    )
+    largest_section = max(len(section) for section in sections)
 
     normalized_book_type = str(book_type or "Others").strip().casefold()
     if normalized_book_type == "drama":
-        # In Drama mode 1200 is only a target. A complete character dialogue
-        # must not be split merely because it exceeds the UI target.
         if largest_section > 2000:
             raise gr.Error(
                 "A drama dialogue exceeded the 2000-character hard limit. "
@@ -1500,23 +1118,13 @@ def start_generation(
         )
 
     clear_control_flags()
-
-    # Free Ollama memory before F5-TTS starts.
-    ollama_unload_message = (
-        unload_ollama_model(
-            ollama_model
-        )
-    )
+    ollama_unload_message = unload_ollama_model(ollama_model)
 
     event_queue = queue.Queue()
     started_at = time.monotonic()
     timing_state = {"completed": 0}
 
-    def progress_callback(
-        information,
-        current=None,
-        total=None,
-    ):
+    def progress_callback(information, current=None, total=None):
         message_text = (
             str(information.get("message", "")) if isinstance(information, dict)
             else str(information or "")
@@ -1527,20 +1135,9 @@ def start_generation(
         if isinstance(information, dict):
             progress_information = dict(information)
         else:
-            try:
-                current_number = int(current) if current is not None else 0
-            except (TypeError, ValueError):
-                current_number = 0
-            try:
-                total_number = int(total) if total is not None else len(sections)
-            except (TypeError, ValueError):
-                total_number = len(sections)
-
-            percentage = (
-                (100.0 * current_number / total_number)
-                if total_number > 0
-                else 0.0
-            )
+            current_number = int(current) if current is not None else 0
+            total_number = int(total) if total is not None else len(sections)
+            percentage = (100.0 * current_number / total_number) if total_number > 0 else 0.0
             progress_information = {
                 "message": str(information or "Generating audio…"),
                 "status": "running",
@@ -1550,9 +1147,7 @@ def start_generation(
                 "checkpoint": "Saved automatically after every section",
             }
         completed_weight = sum(section_weights[:timing_state["completed"]])
-        elapsed, eta, finish = _timing(
-            started_at, completed_weight, sum(section_weights)
-        )
+        elapsed, eta, finish = _timing(started_at, completed_weight, sum(section_weights))
         progress_information.update({
             "percentage": 100.0 * timing_state["completed"] / max(1, len(sections)),
             "completed": timing_state["completed"],
@@ -1561,25 +1156,15 @@ def start_generation(
             "eta": eta,
             "finish": finish,
         })
-
-        event_queue.put({
-            "type": "progress",
-            "information": progress_information,
-        })
+        event_queue.put({"type": "progress", "information": progress_information})
 
     def generation_worker():
         try:
             result = generate_audiobook(
                 sections=sections,
-                reference_audio=(
-                    reference_audio
-                ),
-                reference_text=(
-                    reference_transcript
-                ),
-                project_name=(
-                    project_name
-                ),
+                reference_audio=reference_audio,
+                reference_text=reference_transcript,
+                project_name=project_name,
                 output_dir=str(project_directory),
                 book_type=book_type or "Others",
                 provider_engine=selected_engine,
@@ -1599,47 +1184,21 @@ def start_generation(
                 gemini_voice_id=str(gemini_voice_id or ""),
                 colab_url=str(colab_url or DEFAULT_COLAB_URL),
                 colab_token=str(colab_token or ""),
-                speed=float(
-                    speech_speed
-                ),
-                pause_ms=int(
-                    pause_duration
-                ),
-                poetry_line_pause_ms=int(
-                    poetry_line_pause_duration
-                ),
-                device_choice=(
-                    device_choice
-                ),
+                speed=float(speech_speed),
+                pause_ms=int(pause_duration),
+                poetry_line_pause_ms=int(poetry_line_pause_duration),
+                device_choice=device_choice,
                 resume=True,
                 seed=int(seed),
-                nfe_steps=int(
-                    nfe_steps
-                ),
-                create_mp3=bool(
-                    create_mp3
-                ),
-                progress_callback=(
-                    progress_callback
-                ),
+                nfe_steps=int(nfe_steps),
+                create_mp3=bool(create_mp3),
+                progress_callback=progress_callback,
             )
-
-            event_queue.put({
-                "type": "finished",
-                "result": result,
-            })
-
+            event_queue.put({"type": "finished", "result": result})
         except Exception as error:
-            event_queue.put({
-                "type": "error",
-                "error": str(error),
-            })
+            event_queue.put({"type": "error", "error": str(error)})
 
-    worker = threading.Thread(
-        target=generation_worker,
-        daemon=True,
-    )
-
+    worker = threading.Thread(target=generation_worker, daemon=True)
     worker.start()
 
     last_status = (
@@ -1648,32 +1207,16 @@ def start_generation(
         f"Book / part: {book_name} / {part_number}\n"
         f"Output: {project_directory}\n"
         f"Sections: {len(sections)}\n"
-        f"Largest section: "
-        f"{largest_section} characters\n"
+        f"Largest section: {largest_section} characters\n"
         f"Target characters: {int(maximum_characters)}"
         + (" (Drama target; dialogues kept whole up to 2000 chars)" if normalized_book_type == "drama" else "")
-        + "\n\n"
-        f"{ollama_unload_message}"
+        + f"\n\n{ollama_unload_message}"
     )
+    yield last_status, section_diagnostic_text, None, None, None, 0
 
-    yield (
-        last_status,
-        section_diagnostic_text,
-        None,
-        None,
-        None,
-        0,
-    )
-
-    while (
-        worker.is_alive()
-        or not event_queue.empty()
-    ):
+    while worker.is_alive() or not event_queue.empty():
         try:
-            event = event_queue.get(
-                timeout=0.5
-            )
-
+            event = event_queue.get(timeout=0.5)
         except queue.Empty:
             yield (
                 last_status,
@@ -1685,181 +1228,70 @@ def start_generation(
             )
             continue
 
-        event_type = event.get(
-            "type"
-        )
-
+        event_type = event.get("type")
         if event_type == "progress":
-            information = event[
-                "information"
-            ]
-
+            information = event["information"]
             last_status = (
                 f"{information.get('message', '')}\n\n"
-                f"Status: "
-                f"{information.get('status', 'running')}\n"
-                f"Progress: "
-                f"{information.get('percentage', 0):.1f}%\n"
-                f"Completed: "
-                f"{information.get('completed', 0)}\n"
-                f"Remaining: "
-                f"{information.get('remaining', 0)}\n\n"
+                f"Status: {information.get('status', 'running')}\n"
+                f"Progress: {information.get('percentage', 0):.1f}%\n"
+                f"Completed: {information.get('completed', 0)}\n"
+                f"Remaining: {information.get('remaining', 0)}\n\n"
                 f"Elapsed: {information.get('elapsed', '')}\n"
                 f"Estimated remaining: {information.get('eta', '')}\n"
                 f"Expected completion: {information.get('finish', '')}\n\n"
-                f"Checkpoint:\n"
-                f"{information.get('checkpoint', '')}"
+                f"Checkpoint:\n{information.get('checkpoint', '')}"
             )
-
-            yield (
-                last_status,
-                section_diagnostic_text,
-                None,
-                None,
-                None,
-                information.get("percentage", 0),
-            )
-
+            yield last_status, section_diagnostic_text, None, None, None, information.get("percentage", 0)
         elif event_type == "finished":
-            result = event[
-                "result"
-            ]
-
-            status = result.get(
-                "status",
-                "unknown",
-            )
-
+            result = event["result"]
+            status = result.get("status", "unknown")
             if status in {"complete", "completed"}:
-                final_wav = (
-                    result.get("final_wav")
-                    or result.get("combined_wav")
-                    or result.get("wav_file")
-                )
-
-                final_mp3 = (
-                    result.get("final_mp3")
-                    or result.get("combined_mp3")
-                    or result.get("mp3_file")
-                )
-
-                completed_count = result.get(
-                    "completed",
-                    result.get("completed_sections", 0),
-                )
-                total_count = result.get(
-                    "total",
-                    result.get("total_sections", 0),
-                )
-                output_directory = result.get(
-                    "output_directory",
-                    result.get("output_dir", ""),
-                )
-                checkpoint_path = result.get(
-                    "checkpoint",
-                    result.get("checkpoint_file", ""),
-                )
-
+                final_wav = result.get("final_wav") or result.get("combined_wav") or result.get("wav_file")
+                final_mp3 = result.get("final_mp3") or result.get("combined_mp3") or result.get("mp3_file")
+                completed_count = result.get("completed", result.get("completed_sections", 0))
+                total_count = result.get("total", result.get("total_sections", 0))
+                output_directory = result.get("output_directory", result.get("output_dir", ""))
+                checkpoint_path = result.get("checkpoint", result.get("checkpoint_file", ""))
                 last_status = (
-                    "AUDIOBOOK COMPLETED\n\n"
-                    f"Completed: "
-                    f"{completed_count}/"
-                    f"{total_count}\n\n"
-                    f"Output folder:\n"
-                    f"{output_directory}\n\n"
-                    f"Checkpoint:\n"
-                    f"{checkpoint_path}"
+                    f"AUDIOBOOK COMPLETED\n\nCompleted: {completed_count}/{total_count}\n\n"
+                    f"Output folder:\n{output_directory}\n\nCheckpoint:\n{checkpoint_path}"
                 )
-
+                yield last_status, section_diagnostic_text, final_wav, final_wav, final_mp3, 100
+            elif status in {"paused", "stopped"}:
+                label = "GENERATION PAUSED" if status == "paused" else "GENERATION STOPPED"
                 yield (
-                    last_status,
-                    section_diagnostic_text,
-                    final_wav,
-                    final_wav,
-                    final_mp3,
-                    100,
-                )
-
-            elif status == "paused":
-                last_status = (
-                    "GENERATION PAUSED\n\n"
-                    f"Completed: "
-                    f"{result.get('completed', 0)}/"
-                    f"{result.get('total', 0)}\n\n"
-                    "Press Clear Pause, then "
-                    "Generate / Resume."
-                )
-
-                yield (
-                    last_status,
+                    f"{label}\n\nCompleted: {result.get('completed', 0)}/{result.get('total', 0)}\n\n"
+                    "Press Generate / Resume to continue.",
                     section_diagnostic_text,
                     None,
                     None,
                     None,
-                    100.0 * float(result.get('completed', 0)) / max(1, float(result.get('total', 1))),
+                    100.0 * float(result.get("completed", 0)) / max(1, float(result.get("total", 1))),
                 )
-
-            elif status == "stopped":
-                last_status = (
-                    "GENERATION STOPPED\n\n"
-                    f"Completed: "
-                    f"{result.get('completed', 0)}/"
-                    f"{result.get('total', 0)}\n\n"
-                    "Press Generate / Resume "
-                    "to continue."
-                )
-
-                yield (
-                    last_status,
-                    section_diagnostic_text,
-                    None,
-                    None,
-                    None,
-                    100.0 * float(result.get('completed', 0)) / max(1, float(result.get('total', 1))),
-                )
-
         elif event_type == "error":
-            error_message = event.get(
-                "error",
-                "Unknown generation error",
-            )
-
             raise gr.Error(
-                "Audiobook generation failed.\n"
-                "The checkpoint was saved.\n\n"
-                f"{error_message}"
+                "Audiobook generation failed.\nThe checkpoint was saved.\n\n"
+                + event.get("error", "Unknown generation error")
             )
-
         time.sleep(0.05)
 
-    worker.join(
-        timeout=1
-    )
+    worker.join(timeout=1)
 
 
 # ================================================================
 # SadTalker talking-head video
 # ================================================================
 
-def check_sadtalker_from_ui(
-    sadtalker_directory,
-    environment_name,
-):
+def check_sadtalker_from_ui(sadtalker_directory, environment_name):
     _ready, message = check_sadtalker_installation(
-        sadtalker_directory=(
-            sadtalker_directory
-            or DEFAULT_SADTALKER_DIR
-        ),
-        environment_name=(
-            environment_name
-            or DEFAULT_SADTALKER_ENV
-        ),
+        sadtalker_directory=(sadtalker_directory or DEFAULT_SADTALKER_DIR),
+        environment_name=(environment_name or DEFAULT_SADTALKER_ENV),
     )
     return message
 
 
 def _project_audio_section(project_directory, index):
-    """Section audio of the project (<book>_<part>_<nnn>.wav; older section_NNNN.wav files are migrated)."""
     found = pipeline.find_audio_section(project_directory, index)
     return found if found else pipeline.audio_section_path(project_directory, index)
 
@@ -1872,17 +1304,11 @@ def _project_state_dict(project_directory):
 
 
 def _video_sections(project_directory, corrected_text, maximum_characters=None, book_type=None):
-    """The ONE section list used by the audio tools, the video tools and the burned text."""
     text = clean_text(remove_page_markers(corrected_text or ""))
     state = _project_state_dict(project_directory)
     limit = int(maximum_characters or state.get("max_characters") or 1200)
     kind = str(book_type or state.get("book_type") or "Others")
-    # Always go through get_canonical_sections. Its fingerprint includes the
-    # book type, size limit and splitter-version, so old text-only cached
-    # sections cannot bypass updated Poetry/Heading 2 rules.
-    # Use the exact same chapter-by-chapter splitter as the Text Editor preview.
-    # This prevents audio production from regrouping the editor's four-line
-    # Poetry sections differently when chapter boundaries are present.
+
     def split_like_text_editor(source_text, max_chars, book_type="Others"):
         chapter_groups = split_document_into_tts_chapters(source_text, max_chars, book_type)
         return [section for chapter in chapter_groups for section in chapter["sections"]]
@@ -1907,10 +1333,8 @@ def _parse_resolution(value, default=(1920, 1080)):
 def _remote_video_sections(
     *, engine, project_dir, sections, settings, generator, mux_audio=False, require_audio=False,
     burn=True, resolution="1920x1080", font_name="Nirmala UI", font_size=28, max_clip_minutes=10.0,
-    notify=None,
+    book_name="", author_name="", notify=None,
 ):
-    """Run one video engine section by section (audio in -> video out), burn the section text,
-    keep a checkpoint, and combine the section videos into clips of at most N minutes."""
     import inspect
     from video_service import _wait_for_video_controls, _video_pause_event
 
@@ -1924,8 +1348,10 @@ def _remote_video_sections(
     result = pipeline.run_video_stage(
         engine=str(engine), project_dir=project_dir, sections=sections, generator=call, settings=dict(settings),
         require_audio=require_audio, mux_audio=mux_audio, burn=bool(burn),
+        width=width, height=height,
         font_name=str(font_name or "Nirmala UI"), font_size=int(font_size or 28), poetry=_is_poetry(project_dir),
         max_clip_seconds=float(max_clip_minutes or 10) * 60.0,
+        book_name=str(book_name or ""), author_name=str(author_name or ""),
         control_check=lambda: _wait_for_video_controls(None), is_paused=_video_pause_event.is_set,
         stop_exceptions=(VideoGenerationStopped,), notify=notify,
     )
@@ -1934,12 +1360,8 @@ def _remote_video_sections(
 
 
 def _video_outputs(result):
-    """(preview, downloads) for the Gradio components: the combined clips, or the finished sections."""
     clips = [c["path"] for c in result.get("final_clips") or []]
     downloads = clips or list(result.get("section_videos") or [])
-    # Remote video tabs use a multi-file download component. Include the SRT
-    # alongside the MP4 outputs so the generated subtitle file is actually
-    # downloadable for every video engine, not merely mentioned in status.
     subtitle_files = result.get("subtitle_files") or []
     if subtitle_files:
         downloads.extend(
@@ -1976,20 +1398,22 @@ def _video_status_text(label, result, extra=""):
 
 
 def _live_video_job(label, runner, finalize):
-    """Run ``runner(notify)`` in a worker thread, yield live status lines, then ``finalize(result)``.
-
-    ``finalize`` returns the final ``(status, preview, downloads)``.
-    """
     events = queue.Queue()
     box = {}
+    timing_state = {"initial_done": None, "last_done": 0}
 
     def notify(message, done=None, total=None):
+        if done is not None:
+            done_int = int(done)
+            if timing_state["initial_done"] is None:
+                timing_state["initial_done"] = done_int
+            timing_state["last_done"] = max(timing_state["last_done"], done_int)
         events.put(("progress", str(message), done, total))
 
     def work():
         try:
             box["result"] = runner(notify)
-        except BaseException as exc:  # reported in the UI
+        except BaseException as exc:
             box["error"] = exc
         finally:
             events.put(("end", "", None, None))
@@ -1997,6 +1421,29 @@ def _live_video_job(label, runner, finalize):
     threading.Thread(target=work, daemon=True).start()
     started = time.monotonic()
     yield f"{label}: starting...", None, None
+
+    def _format_live_line(message, done, total):
+        elapsed_sec = max(0.0, time.monotonic() - started)
+        elapsed_hms = _clock(elapsed_sec)
+        if done is not None and total:
+            done_int = int(done)
+            total_int = int(total)
+            base_done = timing_state["initial_done"] if timing_state["initial_done"] is not None else done_int
+            session_done = max(0, done_int - base_done)
+            remaining = max(0, total_int - done_int)
+            if remaining == 0:
+                eta_str = "00:00:00"
+            elif session_done > 0:
+                eta_str = _clock((elapsed_sec / session_done) * remaining)
+            else:
+                eta_str = "Calculating after current section…"
+            return (
+                f"{label}: {message}\n"
+                f"Sections done: {done_int}/{total_int}\n"
+                f"Elapsed: {elapsed_hms} | ETA: {eta_str}"
+            )
+        return f"{label}: {message}\nElapsed: {elapsed_hms}"
+
     while True:
         try:
             kind, message, done, total = events.get(timeout=1.0)
@@ -2004,9 +1451,7 @@ def _live_video_job(label, runner, finalize):
             continue
         if kind == "end":
             break
-        progress = f"\nSections done: {done}/{total}" if done is not None and total else ""
-        elapsed = time.strftime("%H:%M:%S", time.gmtime(time.monotonic() - started))
-        yield f"{label}: {message}{progress}\nElapsed: {elapsed}", gr.update(), gr.update()
+        yield _format_live_line(message, done, total), gr.update(), gr.update()
     if "error" in box:
         raise gr.Error(f"{label} failed:\n{box['error']}") from box["error"]
     yield finalize(box["result"])
@@ -2053,7 +1498,6 @@ def _file_digest(path):
 
 
 def _record_text_stage(stage, project_directory, status_text):
-    """Write the outcome of a text stage (extract / correct) into the project's pipeline status."""
     if not str(project_directory or "").strip() or not Path(str(project_directory)).exists():
         return
     lowered = str(status_text or "").lower()
@@ -2088,9 +1532,7 @@ def start_video_generation(
     max_clip_minutes=10.0,
 ):
     if not corrected_text or not str(corrected_text).strip():
-        raise gr.Error(
-            "Extract and review the poem text before generating video."
-        )
+        raise gr.Error("Extract and review the poem text before generating video.")
     if not project_name or not str(project_name).strip():
         raise gr.Error("Enter the same project name used for audiobook generation.")
     if not str(video_book_name or "").strip() or not str(video_part_number or "").strip():
@@ -2105,6 +1547,7 @@ def start_video_generation(
         poet_image = _copy_project_asset(poet_image, project_directory, "poet_portrait")
     except Exception as exc:
         raise gr.Error(f"Could not save poet image in the project:\n{exc}") from exc
+
     save_project_state(project_directory, {
         "extracted_text": str(corrected_text),
         "book_type": str(book_type or "Others"),
@@ -2125,13 +1568,7 @@ def start_video_generation(
         "video_transition_duration": float(transition_duration),
     })
 
-    # The same section list the audio tools used (sections.json).
-    sections = _video_sections(
-        project_directory,
-        corrected_text,
-        maximum_characters,
-        book_type,
-    )
+    sections = _video_sections(project_directory, corrected_text, maximum_characters, book_type)
     if not sections:
         raise gr.Error("No subtitle/video sections could be prepared.")
     duration_weights = [
@@ -2148,7 +1585,6 @@ def start_video_generation(
     except (TypeError, ValueError):
         output_width, output_height = 1920, 1080
 
-    # Free the RTX 3050 before starting SadTalker in its separate environment.
     try:
         unload_model()
     except Exception:
@@ -2163,23 +1599,13 @@ def start_video_generation(
     started_at = time.monotonic()
     timing_state = {"completed": 0}
 
-    def progress_callback(
-        information,
-        current=None,
-        total=None,
-    ):
+    def progress_callback(information, current=None, total=None):
         message_text = str(information or "")
         match = re.search(r"Completed video section\s+(\d+)\s*/\s*(\d+)", message_text, re.I)
         if match:
             timing_state["completed"] = max(timing_state["completed"], int(match.group(1)))
         current_number = timing_state["completed"]
-        try:
-            total_number = int(total) if total is not None else len(sections)
-        except (TypeError, ValueError):
-            total_number = len(sections)
-        percentage = (
-            100.0 * current_number / max(1, len(sections))
-        )
+        percentage = 100.0 * current_number / max(1, len(sections))
         elapsed, eta, finish = _timing(
             started_at,
             sum(duration_weights[:current_number]),
@@ -2204,14 +1630,8 @@ def start_video_generation(
                 project_directory=str(project_directory),
                 poet_image=poet_image,
                 book_type=book_type or "Others",
-                sadtalker_directory=(
-                    sadtalker_directory
-                    or DEFAULT_SADTALKER_DIR
-                ),
-                environment_name=(
-                    sadtalker_environment
-                    or DEFAULT_SADTALKER_ENV
-                ),
+                sadtalker_directory=(sadtalker_directory or DEFAULT_SADTALKER_DIR),
+                environment_name=(sadtalker_environment or DEFAULT_SADTALKER_ENV),
                 preprocess=str(preprocess_mode or "crop"),
                 size=int(video_model_size or 256),
                 still=bool(still_mode),
@@ -2220,26 +1640,19 @@ def start_video_generation(
                 font_size=int(subtitle_font_size or 28),
                 output_width=output_width,
                 output_height=output_height,
+                book_name=str(video_book_name or ""),
+                author_name=str(video_author_name or ""),
                 transition=transition,
                 transition_duration=float(transition_duration),
                 resume=True,
                 progress_callback=progress_callback,
                 max_clip_minutes=float(max_clip_minutes or 10.0),
             )
-            event_queue.put({
-                "type": "finished",
-                "result": result,
-            })
+            event_queue.put({"type": "finished", "result": result})
         except Exception as error:
-            event_queue.put({
-                "type": "error",
-                "error": str(error),
-            })
+            event_queue.put({"type": "error", "error": str(error)})
 
-    worker = threading.Thread(
-        target=video_worker,
-        daemon=True,
-    )
+    worker = threading.Thread(target=video_worker, daemon=True)
     worker.start()
 
     last_status = (
@@ -2268,8 +1681,7 @@ def start_video_generation(
             last_status = (
                 f"{event.get('message', '')}\n\n"
                 f"Progress: {event.get('percentage', 0):.1f}%\n"
-                f"Completed position: {event.get('current', 0)}/"
-                f"{event.get('total', len(sections))}\n"
+                f"Completed position: {event.get('current', 0)}/{event.get('total', len(sections))}\n"
                 f"Elapsed: {event.get('elapsed', '')}\n"
                 f"Estimated remaining: {event.get('eta', '')}\n"
                 f"Expected completion: {event.get('finish', '')}\n"
@@ -2280,15 +1692,12 @@ def start_video_generation(
             result = event.get("result") or {}
             last_status = (
                 f"{result.get('message', 'Video job finished.')}\n\n"
-                f"Completed: {result.get('completed_sections', 0)}/"
-                f"{result.get('total_sections', 0)}\n"
+                f"Completed: {result.get('completed_sections', 0)}/{result.get('total_sections', 0)}\n"
                 f"Output directory:\n{result.get('output_directory', '')}\n\n"
                 f"Checkpoint:\n{result.get('checkpoint_file', '')}"
             )
             final_video = result.get("final_video")
-            final_clips = list(result.get("final_clips") or [])
-            if not final_clips:
-                final_clips = list(result.get("section_videos") or [])
+            final_clips = list(result.get("final_clips") or []) or list(result.get("section_videos") or [])
             if result.get("final_clips"):
                 last_status += "\n\nCombined clips (sections are never cut):\n" + "\n".join(
                     f"  {Path(clip).name}" for clip in result["final_clips"]
@@ -2297,23 +1706,18 @@ def start_video_generation(
                 "\n\nSection videos (text burned in): "
                 f"{result.get('output_directory', '')}/sections/<book>_<part>_<nnn>.mp4"
             )
-            subtitle_file = result.get("subtitle_file")
             yield (
                 last_status,
                 final_video or (final_clips[-1] if final_clips else None),
                 final_clips or None,
-                subtitle_file,
+                result.get("subtitle_file"),
                 100,
             )
             return
         elif event_type == "error":
-            raise gr.Error(
-                "SadTalker video generation failed:\n"
-                + event.get("error", "Unknown error")
-            )
+            raise gr.Error("SadTalker video generation failed:\n" + event.get("error", "Unknown error"))
 
     worker.join(timeout=1)
-
 
 
 # ================================================================
@@ -2321,7 +1725,7 @@ def start_video_generation(
 # ================================================================
 
 def check_colab_from_ui(colab_url, colab_token):
-    return check_colab_server(colab_url or DEFAULT_COLAB_URL, colab_token or '')
+    return check_colab_server(colab_url or DEFAULT_COLAB_URL, colab_token or "")
 
 
 def check_chatterbox_from_ui(base_url, model_pack):
@@ -2337,63 +1741,69 @@ def start_remote_wan_video_generation(
     burn_text=True, output_resolution="1920x1080", subtitle_font="Nirmala UI", subtitle_font_size=28,
     max_clip_minutes=10.0,
 ):
-    """Wan2.2 on Colab: section audio in -> section video out -> text burned -> clips of at most N minutes."""
     if not project_name or not str(project_name).strip():
-        raise gr.Error('Enter the project name first.')
-    if not str(book_name or '').strip() or not str(part_number or '').strip():
-        raise gr.Error('Open/create the project with Book name and Part number first.')
-    task = str(wan_task or 't2v-A14B')
-    needs_image = task in {'ti2v-5B', 'i2v-A14B', 's2v-14B'}
+        raise gr.Error("Enter the project name first.")
+    if not str(book_name or "").strip() or not str(part_number or "").strip():
+        raise gr.Error("Open/create the project with Book name and Part number first.")
+    task = str(wan_task or "t2v-A14B")
+    needs_image = task in {"ti2v-5B", "i2v-A14B", "s2v-14B"}
     if needs_image and not poet_image:
-        raise gr.Error('Upload the image first for this Wan2.2 mode.')
+        raise gr.Error("Upload the image first for this Wan2.2 mode.")
     _msg, project_dir_text = open_or_create_project(project_name, book_name, part_number, author_name)
     project_dir = Path(project_dir_text)
     sections = _video_sections(project_dir, corrected_text)
     if not sections:
-        raise gr.Error('No video sections could be prepared.')
-    image_copy = _copy_project_asset(poet_image, project_dir, 'wan_input_image') if poet_image else ''
+        raise gr.Error("No video sections could be prepared.")
+    image_copy = _copy_project_asset(poet_image, project_dir, "wan_input_image") if poet_image else ""
     try:
         unload_model()
-        unload_ollama_model('')
+        unload_ollama_model("")
     except Exception:
         pass
-    settings = {'task': task, 'checkpoint': str(wan_checkpoint or ''), 'size': str(wan_size or '1280*720'),
-                'frame_num': int(wan_frame_num or 81), 'steps': int(wan_steps or 20), 'seed': int(wan_seed or -1),
-                'prompt': str(wan_prompt or ''), 'image': image_copy}
-    base_prompt = str(wan_prompt or '').strip()
-    wan_fps = 24 if task == 'ti2v-5B' else 16
-    piece_limit = max(2.0, int(wan_frame_num or 81) / wan_fps) if task == 's2v-14B' else None
+    settings = {
+        "task": task, "checkpoint": str(wan_checkpoint or ""), "size": str(wan_size or "1280*720"),
+        "frame_num": int(wan_frame_num or 81), "steps": int(wan_steps or 20), "seed": int(wan_seed or -1),
+        "prompt": str(wan_prompt or ""), "image": image_copy,
+    }
+    base_prompt = str(wan_prompt or "").strip()
+    wan_fps = 24 if task == "ti2v-5B" else 16
+    piece_limit = max(2.0, int(wan_frame_num or 81) / wan_fps) if task == "s2v-14B" else None
 
     def generate_one(index, section_text, destination, audio_file):
-        prompt = base_prompt or f'A realistic cinematic scene inspired by this narration: {section_text[:1200]}'
+        prompt = base_prompt or f"A realistic cinematic scene inspired by this narration: {section_text[:1200]}"
 
         def render(out, piece_audio):
             return generate_wan_remote(
-                colab_url or DEFAULT_COLAB_URL, colab_token or '', prompt=prompt, image_path=image_copy,
-                audio_path=str(piece_audio) if piece_audio else '', task=task, checkpoint_dir=wan_checkpoint or '',
-                size=str(wan_size or '1280*720'), frame_num=int(wan_frame_num or 81), sample_steps=int(wan_steps or 20),
-                seed=int(wan_seed or -1), output_path=out)
+                colab_url or DEFAULT_COLAB_URL, colab_token or "", prompt=prompt, image_path=image_copy,
+                audio_path=str(piece_audio) if piece_audio else "", task=task, checkpoint_dir=wan_checkpoint or "",
+                size=str(wan_size or "1280*720"), frame_num=int(wan_frame_num or 81), sample_steps=int(wan_steps or 20),
+                seed=int(wan_seed or -1), output_path=out,
+            )
 
-        if task != 's2v-14B':
+        if task != "s2v-14B":
             return render(destination, None)
         if audio_file is None:
-            raise RuntimeError(f'Wan2.2 S2V needs the section audio for section {index}. Generate the audio first.')
-        pipeline.generate_in_pieces(lambda n, c, out, piece_audio, secs: render(out, piece_audio),
-                                    destination, audio_file, piece_limit, destination.parent, destination.stem)
+            raise RuntimeError(f"Wan2.2 S2V needs the section audio for section {index}. Generate the audio first.")
+        pipeline.generate_in_pieces(
+            lambda n, c, out, piece_audio, secs: render(out, piece_audio),
+            destination, audio_file, piece_limit, destination.parent, destination.stem,
+        )
 
     def runner(notify):
         return _remote_video_sections(
-            engine='wan2.2', project_dir=project_dir, sections=sections, settings=settings, generator=generate_one,
-            mux_audio=True, require_audio=(task == 's2v-14B'), burn=burn_text, resolution=output_resolution,
-            font_name=subtitle_font, font_size=subtitle_font_size, max_clip_minutes=max_clip_minutes, notify=notify)
+            engine="wan2.2", project_dir=project_dir, sections=sections, settings=settings, generator=generate_one,
+            mux_audio=True, require_audio=(task == "s2v-14B"), burn=burn_text, resolution=output_resolution,
+            font_name=subtitle_font, font_size=subtitle_font_size, max_clip_minutes=max_clip_minutes,
+            book_name=str(book_name or ""), author_name=str(author_name or ""), notify=notify,
+        )
 
     def finalize(result):
         preview, downloads = _video_outputs(result)
-        status = _video_status_text('Wan2.2 (Colab)', result)
-        save_project_state(project_dir, {'wan_video': preview, 'wan_task': task, 'wan_prompt': base_prompt, 'wan_status': status})
+        status = _video_status_text("Wan2.2 (Colab)", result)
+        save_project_state(project_dir, {"wan_video": preview, "wan_task": task, "wan_prompt": base_prompt, "wan_status": status})
         return status, preview, downloads
 
-    yield from _live_video_job('Wan2.2 (Colab)', runner, finalize)
+    yield from _live_video_job("Wan2.2 (Colab)", runner, finalize)
 
 
 def start_remote_ltx_video_generation(
@@ -2402,61 +1812,67 @@ def start_remote_ltx_video_generation(
     burn_text=True, output_resolution="1920x1080", subtitle_font="Nirmala UI", subtitle_font_size=28,
     max_clip_minutes=10.0,
 ):
-    """LTX-2.5 on Colab: section audio in -> section video out -> text burned -> clips of at most N minutes."""
     if not project_name or not str(project_name).strip():
-        raise gr.Error('Enter the project name first.')
-    if not str(book_name or '').strip() or not str(part_number or '').strip():
-        raise gr.Error('Open/create the project with Book name and Part number first.')
-    mode = str(ltx_mode or 't2v_i2v_single')
-    if mode != 't2v' and not poet_image:
-        raise gr.Error('Upload the image first for this LTX-2.5 mode.')
+        raise gr.Error("Enter the project name first.")
+    if not str(book_name or "").strip() or not str(part_number or "").strip():
+        raise gr.Error("Open/create the project with Book name and Part number first.")
+    mode = str(ltx_mode or "t2v_i2v_single")
+    if mode != "t2v" and not poet_image:
+        raise gr.Error("Upload the image first for this LTX-2.5 mode.")
     _msg, project_dir_text = open_or_create_project(project_name, book_name, part_number, author_name)
     project_dir = Path(project_dir_text)
     sections = _video_sections(project_dir, corrected_text)
     if not sections:
-        raise gr.Error('No video sections could be prepared.')
-    image_copy = _copy_project_asset(poet_image, project_dir, 'ltx_input_image') if poet_image else ''
+        raise gr.Error("No video sections could be prepared.")
+    image_copy = _copy_project_asset(poet_image, project_dir, "ltx_input_image") if poet_image else ""
     try:
         unload_model()
-        unload_ollama_model('')
+        unload_ollama_model("")
     except Exception:
         pass
-    settings = {'mode': mode, 'duration': float(ltx_duration or 5), 'fps': normalize_video_fps(ltx_fps),
-                'prompt': str(ltx_prompt or ''), 'image': image_copy, 'audio_input': str(ltx_audio or '')}
-    base_prompt = str(ltx_prompt or '').strip()
-    piece_limit = max(2.0, float(ltx_duration or 5)) if mode == 'a2vid' else None
-    manual_audio = _copy_project_asset(ltx_audio, project_dir, 'ltx_input_audio') if ltx_audio else ''
+    settings = {
+        "mode": mode, "duration": float(ltx_duration or 5), "fps": normalize_video_fps(ltx_fps),
+        "prompt": str(ltx_prompt or ""), "image": image_copy, "audio_input": str(ltx_audio or ""),
+    }
+    base_prompt = str(ltx_prompt or "").strip()
+    piece_limit = max(2.0, float(ltx_duration or 5)) if mode == "a2vid" else None
+    manual_audio = _copy_project_asset(ltx_audio, project_dir, "ltx_input_audio") if ltx_audio else ""
 
     def generate_one(index, section_text, destination, audio_file):
-        prompt = base_prompt or f'A cinematic realistic scene inspired by: {section_text[:1500]}'
+        prompt = base_prompt or f"A cinematic realistic scene inspired by: {section_text[:1500]}"
 
         def render(out, piece_audio, seconds):
             return generate_ltx_remote(
-                colab_url or DEFAULT_COLAB_URL, colab_token or '', prompt=prompt, image_path=image_copy,
-                audio_path=str(piece_audio) if piece_audio else '', mode=mode,
-                duration=float(seconds or ltx_duration or 5), fps=normalize_video_fps(ltx_fps), output_path=out)
+                colab_url or DEFAULT_COLAB_URL, colab_token or "", prompt=prompt, image_path=image_copy,
+                audio_path=str(piece_audio) if piece_audio else "", mode=mode,
+                duration=float(seconds or ltx_duration or 5), fps=normalize_video_fps(ltx_fps), output_path=out,
+            )
 
-        if mode != 'a2vid':
+        if mode != "a2vid":
             return render(destination, None, float(ltx_duration or 5))
         source = audio_file or (Path(manual_audio) if manual_audio and Path(manual_audio).is_file() else None)
         if source is None:
-            raise RuntimeError(f'LTX A2Vid needs the section audio for section {index}. Generate the audio first.')
-        pipeline.generate_in_pieces(lambda n, c, out, piece_audio, secs: render(out, piece_audio, math.ceil(secs)),
-                                    destination, Path(source), piece_limit, destination.parent, destination.stem)
+            raise RuntimeError(f"LTX A2Vid needs the section audio for section {index}. Generate the audio first.")
+        pipeline.generate_in_pieces(
+            lambda n, c, out, piece_audio, secs: render(out, piece_audio, math.ceil(secs)),
+            destination, Path(source), piece_limit, destination.parent, destination.stem,
+        )
 
     def runner(notify):
         return _remote_video_sections(
-            engine='ltx2.5', project_dir=project_dir, sections=sections, settings=settings, generator=generate_one,
+            engine="ltx2.5", project_dir=project_dir, sections=sections, settings=settings, generator=generate_one,
             mux_audio=True, require_audio=False, burn=burn_text, resolution=output_resolution,
-            font_name=subtitle_font, font_size=subtitle_font_size, max_clip_minutes=max_clip_minutes, notify=notify)
+            font_name=subtitle_font, font_size=subtitle_font_size, max_clip_minutes=max_clip_minutes,
+            book_name=str(book_name or ""), author_name=str(author_name or ""), notify=notify,
+        )
 
     def finalize(result):
         preview, downloads = _video_outputs(result)
-        status = _video_status_text('LTX 2.5 (Colab)', result)
-        save_project_state(project_dir, {'ltx_video': preview, 'ltx_mode': mode, 'ltx_status': status})
+        status = _video_status_text("LTX 2.5 (Colab)", result)
+        save_project_state(project_dir, {"ltx_video": preview, "ltx_mode": mode, "ltx_status": status})
         return status, preview, downloads
 
-    yield from _live_video_job('LTX 2.5 (Colab)', runner, finalize)
+    yield from _live_video_job("LTX 2.5 (Colab)", runner, finalize)
 
 
 def _workflow_dropdown_update(choices, label, selected=None):
@@ -2480,10 +1896,6 @@ def _workflow_dropdown_update(choices, label, selected=None):
 
 def register_ltx_worker_from_ui(api_url, api_key, selected_workflows):
     try:
-        # Gradio can submit an empty value for a multiselect even when its
-        # choices are populated (for example after a refresh/re-render). Treat
-        # an empty selection as "register all currently discovered workflows"
-        # so the user is not blocked by a stale/cleared selector.
         choices = list_ltx_api_workflows()
         selected = selected_workflows
         if isinstance(selected, str):
@@ -2500,7 +1912,7 @@ def register_ltx_worker_from_ui(api_url, api_key, selected_workflows):
             selected = choices
             message = (
                 "No individual workflow selection was received; registering all "
-                f"{len(choices)} discovered workflow(s).\\n"
+                f"{len(choices)} discovered workflow(s).\n"
             )
         else:
             message = ""
@@ -2533,6 +1945,7 @@ def refresh_ltx_workers_from_ui(selected_workflows=None):
         _workflow_dropdown_update(choices, "Workflow JSON for video generation"),
     )
 
+
 def remove_ltx_worker_from_ui(worker_id):
     try:
         if worker_id is None or not str(worker_id).strip():
@@ -2552,7 +1965,6 @@ def start_remote_ltx23_video_generation(
     burn_text=True, output_resolution="1920x1080", subtitle_font="Nirmala UI", subtitle_font_size=28,
     max_clip_minutes=10.0,
 ):
-    """Render project sections through the selected discovered workflow on the shared worker pool."""
     if not project_name or not str(project_name).strip():
         raise gr.Error("Enter the project name first.")
     if not str(book_name or "").strip() or not str(part_number or "").strip():
@@ -2573,7 +1985,6 @@ def start_remote_ltx23_video_generation(
         _copy_project_asset(chosen_image, project_dir, "ltx23_input_image")
         if chosen_image and Path(str(chosen_image)).is_file() else ""
     )
-    # Optional manual audio: used only when a section has no generated audio.
     manual_audio_copy = (
         _copy_project_asset(ltx23_audio, project_dir, "ltx23_input_audio")
         if ltx23_audio and Path(str(ltx23_audio)).is_file() else ""
@@ -2593,7 +2004,8 @@ def start_remote_ltx23_video_generation(
         except OSError:
             return ""
 
-    max_piece = float(max(2, min(60, int(ltx23_duration or 20))))
+    # Send one single API call per section without splitting into multiple sub-pieces
+    max_piece = None
     settings = {
         "workflow": workflow_name,
         "reference_video": ref_video_copy,
@@ -2605,7 +2017,6 @@ def start_remote_ltx23_video_generation(
         "manual_audio_sha256": _file_sha(manual_audio_copy),
     }
     base_prompt = str(ltx23_prompt or "").strip()
-    reference = {"video": ref_video_copy or None}
 
     def generate_one(index, section_text, destination, audio_file):
         source = audio_file or (Path(manual_audio_copy) if manual_audio_copy and Path(manual_audio_copy).is_file() else None)
@@ -2614,12 +2025,12 @@ def start_remote_ltx23_video_generation(
 
         def render(number, count, out, piece_audio, seconds):
             prompt = base_prompt or (
-                    "Realistic audio-conditioned video. If a reference image is available, preserve the "
-                    "subject's identity and appearance. Match visible movement to the uploaded audio, "
-                    "with natural facial movement and accurate lip synchronization. Context: "
-                    + str(section_text)[:3000]
-                )
-            output = generate_ltx_api_video(
+                "Realistic audio-conditioned video. If a reference image is available, preserve the "
+                "subject's identity and appearance. Match visible movement to the uploaded audio, "
+                "with natural facial movement and accurate lip synchronization. Context: "
+                + str(section_text)[:3000]
+            )
+            return generate_ltx_api_video(
                 workflow_kind=workflow_name,
                 prompt=prompt,
                 output_path=out,
@@ -2627,7 +2038,6 @@ def start_remote_ltx23_video_generation(
                 audio_path=piece_audio,
                 timeout=3600,
             )
-            return output
 
         pipeline.generate_in_pieces(render, destination, Path(source), max_piece, destination.parent, destination.stem)
 
@@ -2638,14 +2048,18 @@ def start_remote_ltx23_video_generation(
         return _remote_video_sections(
             engine=engine_name, project_dir=project_dir, sections=sections, settings=settings, generator=generate_one,
             mux_audio=False, require_audio=not manual_audio_copy, burn=burn_text, resolution=output_resolution,
-            font_name=subtitle_font, font_size=subtitle_font_size, max_clip_minutes=max_clip_minutes, notify=notify)
+            font_name=subtitle_font, font_size=subtitle_font_size, max_clip_minutes=max_clip_minutes,
+            book_name=str(book_name or ""), author_name=str(author_name or ""), notify=notify,
+        )
 
     def finalize(result):
         preview, downloads = _video_outputs(result)
         note = ""
         if str(ltx23_extra_negative or "").strip() and float(ltx23_cfg or 1.0) <= 1.0:
-            note = ("Note: your additional negative prompt has no effect at CFG 1.0 (distilled model). "
-                    "Raise 'Negative prompt strength (CFG)' to 1.5-3 to use it.")
+            note = (
+                "Note: your additional negative prompt has no effect at CFG 1.0 (distilled model). "
+                "Raise 'Negative prompt strength (CFG)' to 1.5-3 to use it."
+            )
         status = _video_status_text(label, result, note)
         save_project_state(project_dir, {"ltx23_video": preview, "ltx23_status": status})
         return status, preview, downloads
@@ -2737,11 +2151,10 @@ body, .gradio-container {
 """
 
 
-
-
 def _correction_engine_visibility(engine):
     engine = str(engine or "ollama").lower()
     return (gr.update(visible=engine == "ollama"), gr.update(visible=engine == "gemini"))
+
 
 def _audio_engine_visibility(engine):
     engine = str(engine or "f5tts").lower()
@@ -2756,6 +2169,7 @@ def _audio_engine_visibility(engine):
         gr.update(visible=engine == "gemini"),
     )
 
+
 def _video_engine_visibility(engine):
     engine = str(engine or "sadtalker").lower()
     return (
@@ -2763,8 +2177,9 @@ def _video_engine_visibility(engine):
         gr.update(visible=engine == "wan2.2"),
         gr.update(visible=engine == "ltx2.5"),
         gr.update(visible=engine == "ltx2.3"),
-        gr.update(visible=engine in {"wan2.2", "ltx2.5"}),   # Colab media server: only Wan2.2 / LTX-2.5
+        gr.update(visible=engine in {"wan2.2", "ltx2.5"}),
     )
+
 
 def refresh_pipeline_status(project_directory):
     if not str(project_directory or "").strip():
@@ -2945,7 +2360,6 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
             chatterbox_status = gr.Textbox(label="Chatterbox connection status", lines=4, interactive=False, elem_classes=["status-output"])
             gr.Markdown("Upload the reference voice recording above. Chatterbox uses it for voice cloning; the transcript field is not required.")
 
-        # Retain legacy project-state fields without exposing the retired providers in the UI.
         sarvam_speaker = gr.State(value="deven")
         sarvam_api_key = gr.State(value="")
         fish_reference_id = gr.State(value="")
@@ -2954,7 +2368,7 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
 
         with gr.Group(visible=False) as gemini_audio_group:
             with gr.Row():
-                gemini_audio_model = gr.Dropdown(choices=["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"], value=GEMINI_DEFAULT_TTS_MODEL, label="Gemini TTS model")
+                gemini_audio_model = gr.Dropdown(choices=["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview", "gemini-2.5-pro-tts", "gemini-2.5-flash-lite-preview-tts"], value=GEMINI_DEFAULT_TTS_MODEL, label="Gemini TTS model")
                 gemini_voice_id = gr.Textbox(value="Kore", label="Voice / replicated voice ID", placeholder="voice_... or Kore/Puck/etc.")
                 gemini_api_key_audio = gr.Textbox(type="password", label="Gemini API key (not saved)")
             with gr.Row():
@@ -2962,8 +2376,8 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
                 create_gemini_voice_button = gr.Button("Create Gemini replicated voice")
             gemini_voice_status = gr.Textbox(label="Gemini voice status", lines=4, interactive=False, elem_classes=["status-output"])
         with gr.Row():
-            pause_duration = gr.Slider(0, 2000, value=750, step=50, label="Silence between sections (ms)")
-            poetry_line_pause_duration = gr.Slider(200, 1200, value=450, step=50, label="Poetry line pause (ms)")
+            pause_duration = gr.Slider(0, 3000, value=1500, step=50, label="Silence between sections (ms)")
+            poetry_line_pause_duration = gr.Slider(200, 2000, value=1200, step=50, label="Poetry line pause (ms)")
             create_mp3 = gr.Checkbox(value=True, label="Create MP3")
         with gr.Group(visible=False) as voicestudio_refresh_group:
             refresh_vs_voices_button = gr.Button("Refresh VoiceStudio voices")
@@ -2996,9 +2410,9 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
         poet_image.change(fn=_persist_uploaded_image, inputs=poet_image, outputs=poet_image_state)
         with gr.Row():
             burn_subtitles = gr.Checkbox(value=True, label="Burn the section text on every video")
-            output_resolution = gr.Dropdown(choices=["1280x720", "1920x1080"], value="1920x1080", label="Output resolution")
+            output_resolution = gr.Dropdown(choices=["1280x720", "1920x1080","3840X2160"], value="3840X2160", label="Output resolution")
             subtitle_font = gr.Textbox(value="Nirmala UI", label="Text font")
-            subtitle_font_size = gr.Slider(18, 48, value=28, step=1, label="Text size")
+            subtitle_font_size = gr.Slider(18, 100, value=70, step=1, label="Text size")
             max_clip_minutes = gr.Slider(1, 60, value=10, step=1, label="Maximum length of a combined clip (minutes)")
         video_transition = gr.Dropdown(choices=["None", "Crossfade", "Fade through black"], value="Crossfade", label="Section transition", visible=False)
         video_transition_duration = gr.Slider(0.1, 1.0, value=0.4, step=0.1, label="Transition duration", visible=False)
@@ -3057,7 +2471,7 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
             gr.Markdown("## LTX-2.5 — Colab option")
             with gr.Row():
                 ltx_mode = gr.Dropdown(choices=[("Text-to-video", "t2v"), ("Image-to-video", "t2v_i2v_single"), ("Image + generated audio → video (A2Vid)", "a2vid")], value="t2v_i2v_single", label="LTX-2.5 mode")
-                ltx_duration = gr.Slider(1, 10, value=5, step=1, label="Duration (seconds)")
+                ltx_duration = gr.Slider(1, 60, value=5, step=1, label="Duration (seconds)")
                 ltx_fps = gr.Dropdown(choices=[DEFAULT_VIDEO_FPS], value=DEFAULT_VIDEO_FPS, label="FPS (configured)", interactive=False)
             ltx_prompt = gr.Textbox(label="LTX-2.5 prompt", lines=6)
             ltx_audio = gr.Audio(label="Optional fallback audio for A2Vid (section audio from Tab 4 is used automatically)", type="filepath")
@@ -3088,8 +2502,6 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
             _ltx_registration_choices = list_ltx_api_workflows()
             ltx_registration_workflows = gr.Dropdown(
                 choices=_ltx_registration_choices,
-                # Preselect discovered workflows so a first-time registration
-                # does not submit an empty multiselect by default.
                 value=_ltx_registration_choices,
                 multiselect=True,
                 label="Registration workflows (select one or more discovered JSON files)",
@@ -3109,7 +2521,7 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
             )
             ltx_workers_table = gr.Markdown(ltx_workers_markdown())
             with gr.Row():
-                ltx23_duration = gr.Slider(2, 60, value=20, step=1, label="Maximum seconds per render (longer section audio is cut at pauses, rendered in pieces and joined)")
+                ltx23_duration = gr.Slider(2, 60, value=40, step=1, label="Maximum seconds per render (longer section audio is cut at pauses, rendered in pieces and joined)")
                 ltx23_fps = gr.Dropdown(choices=[DEFAULT_VIDEO_FPS], value=DEFAULT_VIDEO_FPS, label="FPS (configured)", interactive=False)
                 ltx23_width = gr.Dropdown(choices=[512, 640, 768, 832, 1024, 1280, 1536], value=1280, label="Width")
                 ltx23_height = gr.Dropdown(choices=[320, 384, 480, 512, 576, 720, 832, 1024], value=720, label="Height")
@@ -3171,7 +2583,7 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
         gemini_status = gr.Textbox(label="Gemini status", lines=4, interactive=False, elem_classes=["status-output"])
         gr.Markdown("### Gemini TTS")
         with gr.Row():
-            gemini_tts_model = gr.Dropdown(choices=["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview", "gemini-2.5-pro-preview-tts", "gemini-2.5-flash-preview-tts"], value=GEMINI_DEFAULT_TTS_MODEL, label="TTS model")
+            gemini_tts_model = gr.Dropdown(choices=["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview", "gemini-2.5-pro-tts", "gemini-2.5-flash-lite-preview-tts"], value=GEMINI_DEFAULT_TTS_MODEL, label="TTS model")
             gemini_tts_voice = gr.Dropdown(choices=["Kore", "Puck", "Charon", "Fenrir", "Aoede", "Leda", "Orus", "Zephyr"], value=GEMINI_DEFAULT_TTS_VOICE, label="Voice")
             gemini_tts_chunk_size = gr.Slider(500, 3000, value=1800, step=100, label="TTS section target")
         gemini_style_prompt = gr.Textbox(value="Natural Hindi audiobook narration. Clear Hindi diction, warm and expressive voice, moderate pace, subtle emotion. Read the supplied text exactly.", label="TTS performance direction", lines=4)
@@ -3275,9 +2687,6 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
         outputs=[ltx_worker_action_status, ltx_workers_table],
     )
     if ltx_workers_timer is not None:
-        # The background health refresh must never write to the registration
-        # selector. Doing so can race with a user's selection and clear it
-        # immediately before Register is clicked.
         def refresh_ltx_workers_timer_ui():
             try:
                 message = check_ltx_api_workers()
@@ -3297,6 +2706,11 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
             show_progress="hidden",
         )
     generate_ltx23_button.click(
+        fn=lambda: gr.Button(interactive=False),
+        inputs=[],
+        outputs=[generate_ltx23_button],
+        queue=False,
+    ).then(
         fn=start_remote_ltx23_video_generation,
         inputs=[
             extracted_text, project_name, book_name, author_name, part_number,
@@ -3307,27 +2721,34 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
             burn_subtitles, output_resolution, subtitle_font, subtitle_font_size, max_clip_minutes,
         ],
         outputs=[ltx23_status, ltx23_preview, ltx23_download],
-        concurrency_limit=5,
+        concurrency_limit=1,
         concurrency_id="ltx_api_generation",
+    ).then(
+        fn=lambda: gr.Button(interactive=True),
+        inputs=[],
+        outputs=[generate_ltx23_button],
+        queue=False,
     )
 
     def _create_gemini_voice_ui(reference_audio_path, consent_audio_path, api_key):
         if not reference_audio_path or not consent_audio_path:
-            raise gr.Error('Provide the reference voice WAV and the required consent recording.')
-        if not str(api_key or '').strip() and not os.getenv('GEMINI_API_KEY'):
-            raise gr.Error('Enter the Gemini API key.')
+            raise gr.Error("Provide the reference voice WAV and the required consent recording.")
+        if not str(api_key or "").strip() and not os.getenv("GEMINI_API_KEY"):
+            raise gr.Error("Enter the Gemini API key.")
         try:
-            voice_id = create_replicated_voice(reference_audio_path, consent_audio_path, api_key=str(api_key or '').strip() or None, display_name='F5PdfStudio Replicated Voice')
+            voice_id = create_replicated_voice(
+                reference_audio_path, consent_audio_path,
+                api_key=str(api_key or "").strip() or None, display_name="F5PdfStudio Replicated Voice",
+            )
         except Exception as exc:
-            raise gr.Error(f'Gemini voice replication failed:\n{exc}') from exc
-        return voice_id, f'Gemini replicated voice created: {voice_id}'
+            raise gr.Error(f"Gemini voice replication failed:\n{exc}") from exc
+        return voice_id, f"Gemini replicated voice created: {voice_id}"
 
     create_gemini_voice_button.click(fn=_create_gemini_voice_ui, inputs=[reference_audio, gemini_consent_audio, gemini_api_key_audio], outputs=[gemini_voice_id, gemini_voice_status])
     check_gemini_button.click(fn=check_gemini_from_ui, inputs=gemini_api_key, outputs=gemini_status)
     generate_gemini_audio_button.click(fn=start_gemini_audio, inputs=[extracted_text, project_name, book_name, part_number, author_name, book_type, gemini_api_key, gemini_tts_model, gemini_tts_voice, gemini_style_prompt, gemini_tts_chunk_size], outputs=[gemini_audio_status, gemini_audio_download], concurrency_limit=1, concurrency_id="gemini_generation")
     generate_gemini_video_button.click(fn=start_gemini_video, inputs=[extracted_text, project_name, book_name, part_number, author_name, gemini_api_key, gemini_veo_model, gemini_veo_resolution, gemini_veo_aspect, gemini_veo_prompt, gemini_veo_reference_state, gemini_veo_audio, burn_subtitles, output_resolution, subtitle_font, subtitle_font_size, max_clip_minutes], outputs=[gemini_video_status, gemini_video_preview, gemini_video_download], concurrency_limit=1, concurrency_id="video_generation")
 
-    # ---- pause / resume / stop on every tab (they act only after the current unit of work) ----
     pause_extract_button.click(fn=_pause_stage("extract"), inputs=[], outputs=extraction_status, concurrency_id="extract_controls")
     resume_extract_button.click(fn=_resume_stage("extract"), inputs=[], outputs=extraction_status, concurrency_id="extract_controls")
     stop_extract_button.click(fn=_stop_stage("extract"), inputs=[], outputs=extraction_status, concurrency_id="extract_controls")
@@ -3339,7 +2760,6 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
     stop_gemini_button.click(fn=_stop_stage("gemini", True), inputs=[], outputs=gemini_control_status, concurrency_id="gemini_controls")
     combine_now_button.click(fn=combine_finished_videos, inputs=[project_output_path, max_clip_minutes], outputs=[video_control_status, final_video_preview, final_video_download], concurrency_id="video_combine")
 
-    # ---- pipeline status: refreshed on open/create, by the button and every 5 seconds ----
     refresh_pipeline_button.click(fn=refresh_pipeline_status, inputs=project_output_path, outputs=pipeline_status_box, concurrency_id="pipeline_status")
     project_event.then(fn=refresh_pipeline_status, inputs=project_output_path, outputs=pipeline_status_box, concurrency_id="pipeline_status")
     if pipeline_timer is not None:

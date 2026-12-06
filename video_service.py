@@ -353,8 +353,6 @@ def _signature(
         for block in iter(lambda: image_handle.read(1024 * 1024), b""):
             image_hash.update(block)
     payload = {
-        # Gradio assigns a different temporary path after every restart. Use
-        # image content so re-uploading the same portrait preserves resume.
         "image": [image_hash.hexdigest(), image.stat().st_size],
         "audio": [
             [str(path), path.stat().st_size, path.stat().st_mtime_ns]
@@ -663,7 +661,6 @@ def generate_talking_head_project(
     python_executable = locate_sadtalker_python(environment_name, explicit_python)
 
     safe_name = safe_project_name(project_name)
-    # Canonical project folders are outputs/<project>/Part_<n>.
     if project_directory:
         project_output = Path(project_directory).expanduser().resolve()
     else:
