@@ -1512,7 +1512,10 @@ def _live_video_job(label, runner, finalize):
     events = queue.Queue()
     box = {}
     log_lines = []
-    timing_state = {"initial_done": None, "last_done": 0}
+    timing_state = {
+        "initial_done": None, "last_done": 0,
+        "last_total": None, "active_section": None,
+    }
 
     def notify(message, done=None, total=None):
         if done is not None:
@@ -1520,6 +1523,18 @@ def _live_video_job(label, runner, finalize):
             if timing_state["initial_done"] is None:
                 timing_state["initial_done"] = done_int
             timing_state["last_done"] = max(timing_state["last_done"], done_int)
+        if total is not None:
+            timing_state["last_total"] = int(total)
+        section_match = re.search(
+            r"(?:generating|processing|rendering)\\s+(?:section\\s+video|video\\s+section|section)\\s+(\\d+)\\s*/\\s*(\\d+)",
+            str(message or ""), re.I,
+        )
+        if section_match:
+            timing_state["active_section"] = (
+                f"{section_match.group(1)}/{section_match.group(2)}"
+            )
+        elif re.search(r"(?:saved|completed)\\s+(?:original\\s+)?(?:video\\s+)?section", str(message or ""), re.I):
+            timing_state["active_section"] = "Preparing next section"
         events.put(("progress", str(message), done, total))
 
     def work():
@@ -1537,13 +1552,10 @@ def _live_video_job(label, runner, finalize):
     def _format_live_line(message, done, total):
         elapsed_sec = max(0.0, time.monotonic() - started)
         elapsed_hms = _clock(elapsed_sec)
-        active_match = re.search(
-            r"(?:generating|processing|rendering)\s+(?:video\s+)?section\s+(\d+)\s*/\s*(\d+)",
-            str(message or ""), re.I,
-        )
-        if done is not None and total:
-            done_int = max(0, int(done))
-            total_int = max(1, int(total))
+        done_int = max(0, int(done if done is not None else timing_state["last_done"]))
+        total_value = total if total is not None else timing_state["last_total"]
+        total_int = max(1, int(total_value)) if total_value is not None else None
+        if total_int is not None:
             base_done = timing_state["initial_done"] if timing_state["initial_done"] is not None else done_int
             session_done = max(0, done_int - base_done)
             remaining = max(0, total_int - done_int)
@@ -1560,10 +1572,9 @@ def _live_video_job(label, runner, finalize):
                 (datetime.now() + timedelta(seconds=eta_seconds)).strftime("%I:%M:%S %p")
                 if eta_seconds is not None else "Calculating…"
             )
-            active_text = (
-                f"{active_match.group(1)}/{active_match.group(2)}"
-                if active_match else "Finishing current work / waiting for next section"
-            )
+            active_text = timing_state["active_section"] or "Preparing first section"
+            if done_int >= total_int:
+                active_text = "All section videos generated"
             return (
                 f"{label} — CURRENT PRODUCTION STATUS\n"
                 f"Total sections: {total_int}\n"
@@ -1576,7 +1587,13 @@ def _live_video_job(label, runner, finalize):
             )
         return (
             f"{label} — CURRENT PRODUCTION STATUS\n"
-            f"Latest activity: {message}\nElapsed time: {elapsed_hms}"
+            "Total sections: Waiting for section plan\n"
+            "Section video currently under process: Preparing first section\n"
+            "Total section videos generated: 0 / unknown\n"
+            f"Elapsed time: {elapsed_hms}\n"
+            "Estimated remaining time: Calculating…\n"
+            "Estimated finish time: Calculating…\n"
+            f"Latest activity: {message}"
         )
 
     while True:
@@ -2284,10 +2301,17 @@ body, .gradio-container {
 #f5pdfstudio-app .f5-welcome .eyebrow { color:#c5c2ff; font-size:10px; font-weight:800; letter-spacing:1.6px; }
 #f5pdfstudio-app .f5-welcome h2 { margin:9px 0 7px; color:#fff; font-size:clamp(24px,3vw,34px); line-height:1.15; letter-spacing:-1px; }
 #f5pdfstudio-app .f5-welcome p { margin:0; color:#d1d6e8; font-size:13px; }
-#f5pdfstudio-app #current-book-header { text-align:center !important; margin:0 0 18px !important; }
+#f5pdfstudio-app #current-book-header {
+    display:block !important; width:100% !important; text-align:center !important;
+    margin:0 0 20px !important; padding:0 !important;
+}
 #f5pdfstudio-app .f5-current-book-title {
-    text-align:center; color:#202b48; font-size:clamp(22px,2.5vw,32px);
-    line-height:1.2; font-weight:900; letter-spacing:-.5px; padding:2px 12px 8px;
+    display:block; width:100%; box-sizing:border-box; text-align:center;
+    color:#ffffff; background:linear-gradient(110deg,#252b55,#51458b);
+    border:1px solid #7166a7; border-radius:14px;
+    font-size:clamp(26px,3.2vw,38px); line-height:1.2; font-weight:900;
+    letter-spacing:.2px; padding:15px 20px 17px;
+    text-shadow:0 1px 2px #1118; box-shadow:0 8px 22px #27315324;
 }
 #f5pdfstudio-app .tabs {
     display:grid !important; grid-template-columns:238px minmax(0,1fr) !important;
@@ -2441,8 +2465,8 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
 </div>
 """)
 
-    current_book_header = gr.Markdown(
-        "<div class='f5-current-book-title'>No project selected</div>",
+    current_book_header = gr.HTML(
+        value=update_current_book_header(""),
         elem_id="current-book-header",
     )
 
