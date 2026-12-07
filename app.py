@@ -2465,7 +2465,7 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
             video_progress_bar = gr.Slider(0, 100, value=0, step=0.1, label="SadTalker progress (%)", interactive=False)
             final_video_preview = gr.Video(label="Original / processed video preview")
             with gr.Row():
-                final_video_download = gr.File(label="Download original videos / review assets", file_count="multiple")
+                final_video_download = gr.File(label="Download videos and review assets", file_count="multiple")
                 subtitle_download = gr.File(label="Download section SRT files", file_count="multiple")
 
         with gr.Group(visible=False) as wan_video_group:
