@@ -773,6 +773,8 @@ def generate_ltx_api_video(
         while time.monotonic() < deadline:
             time.sleep(max(1.0, float(poll_interval)))
             status_url = f"{base}/jobs/{job_id}"
+            if on_status:
+                on_status(f"LTX API REQUEST: GET {status_url}")
             status_response = requests.get(
                 status_url, headers=_headers(key), timeout=45
             )
