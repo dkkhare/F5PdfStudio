@@ -1539,6 +1539,8 @@ def finalize_section_video(
     preset: str = "medium",
     upscale_4k: bool = True,
     freeze_after_audio: bool = True,
+    prepared_srt_path: Any = None,
+    prepared_ass_path: Any = None,
 ) -> dict:
     is_poetry = bool(poetry or poetry_mode)
     source, destination = Path(str(source)), Path(str(destination))
@@ -1572,24 +1574,50 @@ def finalize_section_video(
 
     ass_file: Optional[Path] = None
     if burn and str(text or "").strip():
-        chars, lines_l = layout_for(out_w, out_h, font_size)
-        pages = paginate_text(
-            text, chars, lines_l, preserve_lines=is_poetry,
-            font_name=font_name, font_size=font_size, width=out_w, height=out_h,
-        )
-        srt_file = work / f"{destination.stem}.srt"
-        write_srt(pages, duration, srt_file)
-        ass_file = srt_file.with_suffix(".ass")
-        _srt_to_ass(
-            srt_file,
-            ass_file,
-            width=out_w,
-            height=out_h,
-            font_name=str(font_name or "Nirmala UI"),
-            font_size=int(font_size or 100),
-            poetry=is_poetry,
-            poetry_mode=is_poetry,
-        )
+        supplied_srt = Path(str(prepared_srt_path)) if prepared_srt_path else None
+        supplied_ass = Path(str(prepared_ass_path)) if prepared_ass_path else None
+        if supplied_srt and supplied_srt.is_file():
+            # The reviewed SRT is authoritative. Never regenerate or overwrite it at burn time.
+            srt_file = supplied_srt
+            raw_srt = srt_file.read_text(encoding="utf-8-sig")
+            for block in re.split(r"\r?\n\s*\r?\n", raw_srt):
+                cue_lines = [line.rstrip() for line in block.splitlines() if line.strip()]
+                time_index = next((i for i, line in enumerate(cue_lines) if "-->" in line), None)
+                if time_index is not None and cue_lines[time_index + 1:]:
+                    pages.append("\n".join(cue_lines[time_index + 1:]))
+            if not pages:
+                raise RuntimeError(f"The reviewed subtitle file contains no usable cues: {srt_file}")
+            ass_file = supplied_ass if supplied_ass and supplied_ass.is_file() else srt_file.with_suffix(".ass")
+            if not ass_file.is_file():
+                _srt_to_ass(
+                    srt_file,
+                    ass_file,
+                    width=out_w,
+                    height=out_h,
+                    font_name=str(font_name or "Nirmala UI"),
+                    font_size=int(font_size or 100),
+                    poetry=is_poetry,
+                    poetry_mode=is_poetry,
+                )
+        else:
+            chars, lines_l = layout_for(out_w, out_h, font_size)
+            pages = paginate_text(
+                text, chars, lines_l, preserve_lines=is_poetry,
+                font_name=font_name, font_size=font_size, width=out_w, height=out_h,
+            )
+            srt_file = work / f"{destination.stem}.srt"
+            write_srt(pages, duration, srt_file)
+            ass_file = srt_file.with_suffix(".ass")
+            _srt_to_ass(
+                srt_file,
+                ass_file,
+                width=out_w,
+                height=out_h,
+                font_name=str(font_name or "Nirmala UI"),
+                font_size=int(font_size or 100),
+                poetry=is_poetry,
+                poetry_mode=is_poetry,
+            )
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_name(destination.stem + ".tmp.mp4")
@@ -2399,6 +2427,8 @@ def burn_and_combine_existing_videos(
             work_dir=assets_dir,
             upscale_4k=upscale_4k,
             freeze_after_audio=True,
+            prepared_srt_path=assets_dir / f"{source.stem}.srt",
+            prepared_ass_path=assets_dir / f"{source.stem}.ass",
         )
         processed_files.append(destination)
         durations.append(float(result["duration"]))
