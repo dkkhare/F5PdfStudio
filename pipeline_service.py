@@ -462,6 +462,44 @@ def _wrap_words(text: str, max_chars: int) -> list[str]:
     return lines
 
 
+def _wrap_poetry_phrase(
+    phrase: str,
+    max_chars: int,
+    *,
+    font_name: str = "Nirmala UI",
+    font_size: int = 70,
+    width: int = TARGET_4K_WIDTH,
+    height: int = TARGET_4K_HEIGHT,
+) -> list[str]:
+    """Wrap poetry using the same font metrics and right-half subtitle width as ASS."""
+    try:
+        from PIL import Image, ImageDraw
+        scale = min(max(64, int(width)) / REF_BASE_WIDTH, max(64, int(height)) / REF_BASE_HEIGHT)
+        rendered_font_size = max(18, int(round(float(font_size) * (scale if max(width, height) >= 2000 else 1.0)))
+        font = _load_pil_font(font_name, rendered_font_size)
+        draw = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+        margin_l = max(24, int(round(58.0 * (width / REF_BASE_WIDTH))))
+        margin_r = max(48, int(round((width * 0.50) + (58.0 * (width / REF_BASE_WIDTH))))
+        available_width = max(100, int(width) - margin_l - margin_r)
+        words = str(phrase or "").split()
+        lines: list[str] = []
+        current = ""
+        for word in words:
+            candidate = f"{current} {word}".strip()
+            measured = draw.textbbox((0, 0), candidate, font=font)[2]
+            if current and measured > available_width:
+                lines.append(current)
+                current = word
+            else:
+                current = candidate
+        if current:
+            lines.append(current)
+        return lines
+    except Exception:
+        # Fallback only when Pillow/font metrics are unavailable.
+        return _wrap_words(phrase, 26)
+
+
 def layout_for(width: int, height: int, font_size: int) -> tuple[int, int]:
     pixel_size = max(8.0, float(font_size) * float(height) / 288.0)
     chars = int(max(14, min(70, (float(width) * 0.92) / (pixel_size * 0.66))))
@@ -469,7 +507,15 @@ def layout_for(width: int, height: int, font_size: int) -> tuple[int, int]:
     return chars, lines
 
 
-def _poetry_source_lines(text: str, max_chars: int = 36) -> list[str]:
+def _poetry_source_lines(
+    text: str,
+    max_chars: int = 36,
+    *,
+    font_name: str = "Nirmala UI",
+    font_size: int = 70,
+    width: int = TARGET_4K_WIDTH,
+    height: int = TARGET_4K_HEIGHT,
+) -> list[str]:
     """Preserve explicit source lines, split at spoken punctuation, then wrap for subtitles.
 
     A comma, Hindi danda or sentence mark ends a display phrase. Never join that
@@ -482,8 +528,8 @@ def _poetry_source_lines(text: str, max_chars: int = 36) -> list[str]:
         if line.strip()
     ]
     display_lines: list[str] = []
-    # Keep the requested four-line subtitle layout; the font style and size are unchanged.
-    wrap_width = 26
+    # Use the actual subtitle font and its right-half safe width; max_chars is fallback only.
+    wrap_width = max(26, int(max_chars or 36))
     for raw in raw_lines:
         cleaned = re.sub(r"\s+([,.;:!?।॥…])", r"\1", raw).strip()
         cleaned = re.sub(r",\.$", ",", cleaned)
@@ -495,14 +541,35 @@ def _poetry_source_lines(text: str, max_chars: int = 36) -> list[str]:
         for phrase in phrases:
             if not re.search(r"[,;:.!?।॥…]$", phrase):
                 phrase += "."
-            display_lines.extend(_wrap_words(phrase, wrap_width))
+            display_lines.extend(
+                _wrap_poetry_phrase(
+                    phrase,
+                    wrap_width,
+                    font_name=font_name,
+                    font_size=font_size,
+                    width=width,
+                    height=height,
+                )
+            )
     return display_lines
 
 
-def paginate_text(text: str, max_chars: int = 36, max_lines: int = 4, preserve_lines: bool = False) -> list[str]:
+def paginate_text(
+    text: str,
+    max_chars: int = 36,
+    max_lines: int = 4,
+    preserve_lines: bool = False,
+    *,
+    font_name: str = "Nirmala UI",
+    font_size: int = 70,
+    width: int = TARGET_4K_WIDTH,
+    height: int = TARGET_4K_HEIGHT,
+) -> list[str]:
     raw = str(text or "").replace("\r", "")
     if preserve_lines:
-        source_lines = _poetry_source_lines(raw, max_chars)
+        source_lines = _poetry_source_lines(
+            raw, max_chars, font_name=font_name, font_size=font_size, width=width, height=height
+        )
         pages = [
             "\n".join(source_lines[index:index + 4])
             for index in range(0, len(source_lines), 4)
@@ -1299,6 +1366,10 @@ def prepare_section_assets(
         chars,
         4 if poetry else lines_l,
         preserve_lines=bool(poetry),
+        font_name=font_name,
+        font_size=font_size,
+        width=width,
+        height=height,
     )
     srt_path = assets_dir / f"{stem}.srt"
     write_srt(pages, max(0.01, float(duration)), srt_path)
@@ -1502,7 +1573,10 @@ def finalize_section_video(
     ass_file: Optional[Path] = None
     if burn and str(text or "").strip():
         chars, lines_l = layout_for(out_w, out_h, font_size)
-        pages = paginate_text(text, chars, lines_l, preserve_lines=is_poetry)
+        pages = paginate_text(
+            text, chars, lines_l, preserve_lines=is_poetry,
+            font_name=font_name, font_size=font_size, width=out_w, height=out_h,
+        )
         srt_file = work / f"{destination.stem}.srt"
         write_srt(pages, duration, srt_file)
         ass_file = srt_file.with_suffix(".ass")
