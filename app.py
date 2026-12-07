@@ -2197,18 +2197,22 @@ def refresh_pipeline_status(project_directory):
     return pipeline.format_pipeline_status(project_directory)
 
 
-def combine_finished_videos(project_directory, max_minutes):
+def combine_finished_videos(project_directory, max_minutes, transition_type):
     if not str(project_directory or "").strip():
         raise gr.Error("Open or create a project first.")
     try:
-        result = pipeline.burn_and_combine_existing_videos(project_directory, float(max_minutes or 10) * 60.0)
+        result = pipeline.burn_and_combine_existing_videos(
+            project_directory,
+            float(max_minutes or 10) * 60.0,
+            transition_type=str(transition_type or "Crossfade"),
+        )
     except Exception as exc:
         raise gr.Error(f"Could not combine the section videos:\n{exc}") from exc
     clips = [clip["path"] for clip in result["final_clips"]]
     processed_sections = list(result.get("processed_section_videos") or [])
     downloads = processed_sections + clips
     text = (
-        "Burned every original section video and combined the processed outputs "
+        "Burned every original section video and combined the processed outputs with " + str(transition_type or "Crossfade") + " transitions "
         "(a section is never cut).\n"
         f"Processed folder: {result.get('output_directory', '')}\n"
         + "\n".join(
@@ -2433,7 +2437,7 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
             subtitle_font = gr.Textbox(value="Nirmala UI", label="Text font")
             subtitle_font_size = gr.Slider(18, 100, value=70, step=1, label="Text size")
             max_clip_minutes = gr.Slider(1, 60, value=10, step=1, label="Maximum length of a combined clip (minutes)")
-        video_transition = gr.Dropdown(choices=["None", "Crossfade", "Fade through black"], value="Crossfade", label="Section transition", visible=False)
+        video_transition = gr.Dropdown(choices=["None", "Crossfade", "Fade through black"], value="Crossfade", label="Transition between sections (1 second)", visible=True)
         video_transition_duration = gr.Slider(0.1, 1.0, value=0.4, step=0.1, label="Transition duration", visible=False)
         final_video_filename = gr.Textbox(value="poet_reciting_poem_1080p.mp4", label="Final filename", visible=False)
         with gr.Row():
@@ -2777,7 +2781,7 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
     pause_gemini_button.click(fn=_pause_stage("gemini", True), inputs=[], outputs=gemini_control_status, concurrency_id="gemini_controls")
     resume_gemini_button.click(fn=_resume_stage("gemini", True), inputs=[], outputs=gemini_control_status, concurrency_id="gemini_controls")
     stop_gemini_button.click(fn=_stop_stage("gemini", True), inputs=[], outputs=gemini_control_status, concurrency_id="gemini_controls")
-    combine_now_button.click(fn=combine_finished_videos, inputs=[project_output_path, max_clip_minutes], outputs=[video_control_status, final_video_preview, final_video_download], concurrency_id="video_combine")
+    combine_now_button.click(fn=combine_finished_videos, inputs=[project_output_path, max_clip_minutes, video_transition], outputs=[video_control_status, final_video_preview, final_video_download], concurrency_id="video_combine")
 
     refresh_pipeline_button.click(fn=refresh_pipeline_status, inputs=project_output_path, outputs=pipeline_status_box, concurrency_id="pipeline_status")
     project_event.then(fn=refresh_pipeline_status, inputs=project_output_path, outputs=pipeline_status_box, concurrency_id="pipeline_status")
