@@ -2258,16 +2258,40 @@ def run_video_stage(
                     asset_duration = measured_audio
             except Exception:
                 pass
-        assets = prepare_section_assets(
-            directory, idx, str(sections[idx - 1]), asset_duration,
-            width=out_w, height=out_h, font_name=font_name, font_size=font_size,
-            poetry=is_poetry, book_name=resolved_book_name, author_name=resolved_author_name,
-        )
+        stem = source_path.stem
+        srt_path = assets_dir / f"{stem}.srt"
+        ass_path = srt_path.with_suffix(".ass")
+        if not srt_path.is_file():
+            assets = prepare_section_assets(
+                directory, idx, str(sections[idx - 1]), asset_duration,
+                width=out_w, height=out_h, font_name=font_name, font_size=font_size,
+                poetry=is_poetry, book_name=resolved_book_name, author_name=resolved_author_name,
+            )
+        else:
+            # Preserve a reviewed SRT across Generate/Resume; only rebuild missing assets.
+            if not ass_path.is_file():
+                _srt_to_ass(
+                    srt_path, ass_path, width=out_w, height=out_h,
+                    font_name=font_name, font_size=font_size,
+                    poetry=is_poetry, poetry_mode=is_poetry,
+                )
+            cue_count = sum(
+                1 for block in re.split(r"\r?\n\s*\r?\n", srt_path.read_text(encoding="utf-8-sig"))
+                if "-->" in block
+            )
+            logo_path = assets_dir / f"logo_clean_{stem}.png"
+            bottom_path = assets_dir / f"bottom_labels_{stem}.png"
+            assets = {
+                "srt": str(srt_path),
+                "ass": str(ass_path),
+                "logo": str(logo_path) if logo_path.is_file() else None,
+                "bottom_labels": str(bottom_path) if bottom_path.is_file() else None,
+                "pages": cue_count,
+            }
         entry["assets"] = assets
         entry["burned"] = False
         save("running")
-        srt_path = assets.get("srt")
-        if srt_path and Path(str(srt_path)).is_file():
+        if srt_path.is_file():
             subtitle_files.append(str(srt_path))
     subtitle_files = list(dict.fromkeys(subtitle_files))
     subtitle_file = subtitle_files[0] if subtitle_files else None
