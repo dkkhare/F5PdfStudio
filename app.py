@@ -2196,16 +2196,19 @@ def combine_finished_videos(project_directory, max_minutes):
     except Exception as exc:
         raise gr.Error(f"Could not combine the section videos:\n{exc}") from exc
     clips = [clip["path"] for clip in result["final_clips"]]
+    processed_sections = list(result.get("processed_section_videos") or [])
+    downloads = processed_sections + clips
     text = (
         "Burned every original section video and combined the processed outputs "
         "(a section is never cut).\n"
         f"Processed folder: {result.get('output_directory', '')}\n"
         + "\n".join(
-        f"  {Path(c['path']).name}  sections {c['sections'][0]}-{c['sections'][-1]}  {c['seconds'] / 60:.1f} min"
+            f"  {Path(c['path']).name}  sections {c['sections'][0]}-{c['sections'][-1]}  {c['seconds'] / 60:.1f} min"
             for c in result["final_clips"]
         )
+        + f"\nProcessed section videos: {len(processed_sections)}"
     )
-    return text, clips[0], clips
+    return text, clips[0], downloads
 
 
 def _pause_stage(name, also_video=False):
