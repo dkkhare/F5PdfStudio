@@ -1867,25 +1867,6 @@ def run_video_stage(
 
     subtitle_file: Optional[str] = None
     subtitle_files: list[str] = []
-    if burn and all(audio_files):
-        audio_entries = []
-        for audio_file in audio_files:
-            audio_duration = float(probe_media(audio_file)["duration"] or 0.0)
-            if audio_duration <= 0:
-                raise RuntimeError(f"Cannot create audio-timed subtitles: invalid audio duration for {audio_file}")
-            audio_entries.append({"duration": audio_duration})
-        if is_poetry:
-            subtitle_files = write_section_srts(
-                directory, sections, audio_entries, prefix_for(directory),
-                font_size, out_w, out_h,
-            )
-            subtitle_file = subtitle_files[0] if subtitle_files else None
-        else:
-            subtitle_file = write_project_srt(
-                directory, sections, audio_entries, prefix_for(directory),
-                font_size, out_w, out_h, False,
-            )
-            subtitle_files = [subtitle_file] if subtitle_file else []
 
     video_dir = video_directory(directory)
     work_dir = video_dir / "work" / safe_stem(engine, "engine")
@@ -1899,6 +1880,7 @@ def run_video_stage(
         "font": font_name, "font_size": int(font_size), "mux_audio": bool(mux_audio),
         "poetry_mode": is_poetry, "upscale_4k": bool(upscale_4k),
         "freeze_after_audio": bool(freeze_after_audio),
+        "raw_originals_version": 1,
     })
     signature = video_signature(engine, sections, settings, audio_files)
     previous = _read_json(checkpoint_file)
@@ -1908,7 +1890,11 @@ def run_video_stage(
     completed: dict[int, dict] = {}
     if previous.get("signature") == signature:
         for key, entry in (previous.get("sections") or {}).items():
-            if str(key).isdigit() and Path(str(entry.get("path", ""))).is_file():
+            if (
+                str(key).isdigit()
+                and not bool(entry.get("burned", True))
+                and Path(str(entry.get("path", ""))).is_file()
+            ):
                 completed[int(key)] = entry
 
     # Always resume from the last contiguous saved section MP4 in video/sections/
@@ -1916,8 +1902,13 @@ def run_video_stage(
         if idx in completed and Path(str(completed[idx].get("path", ""))).is_file():
             continue
         sec_mp4 = video_section_path(directory, idx)
-        if sec_mp4.is_file() and sec_mp4.stat().st_size >= 1000:
-            prev_entry = (previous.get("sections") or {}).get(str(idx)) or {}
+        prev_entry = (previous.get("sections") or {}).get(str(idx)) or {}
+        if (
+            previous.get("signature") == signature
+            and not bool(prev_entry.get("burned", True))
+            and sec_mp4.is_file()
+            and sec_mp4.stat().st_size >= 1000
+        ):
             try:
                 dur = float(prev_entry.get("duration") or probe_media(sec_mp4)["duration"] or 0.0)
             except Exception:
@@ -1926,8 +1917,8 @@ def run_video_stage(
                 completed[idx] = {
                     "path": str(sec_mp4),
                     "duration": dur,
-                    "burned": bool(prev_entry.get("burned", True)),
-                    "pages": int(prev_entry.get("pages") or 1),
+                    "burned": False,
+                    "pages": int(prev_entry.get("pages") or 0),
                     "engine": str(prev_entry.get("engine") or engine),
                 }
                 continue
@@ -1983,32 +1974,48 @@ def run_video_stage(
         dest_path: Path,
         audio_path: Optional[Path],
     ) -> None:
-        res = finalize_section_video(
-            raw_path, dest_path, sec_text, audio_path=audio_path, mux_audio=mux_audio, burn=burn,
-            width=width, height=height, fps=fps, font_name=font_name, font_size=font_size,
-            poetry=is_poetry, poetry_mode=is_poetry,
-            book_name=resolved_book_name, author_name=resolved_author_name,
-            work_dir=work_dir, upscale_4k=upscale_4k,
-            freeze_after_audio=freeze_after_audio,
+        # Preserve the downloaded/generated video byte-for-byte as the original.
+        # Subtitle and branding assets are prepared separately; no FFmpeg burn occurs here.
+        raw_path.replace(dest_path)
+        video_info = probe_media(dest_path)
+        duration = float(video_info.get("duration") or 0.0)
+        if duration <= 0:
+            raise RuntimeError(f"Original section video has no valid duration: {dest_path}")
+        asset_duration = duration
+        if audio_path and Path(str(audio_path)).is_file():
+            try:
+                audio_duration = float(probe_media(audio_path).get("duration") or 0.0)
+                if audio_duration > 0:
+                    asset_duration = audio_duration
+            except Exception:
+                pass
+        assets = prepare_section_assets(
+            directory,
+            idx,
+            sec_text,
+            asset_duration,
+            width=out_w,
+            height=out_h,
+            font_name=font_name,
+            font_size=font_size,
+            poetry=is_poetry,
+            book_name=resolved_book_name,
+            author_name=resolved_author_name,
         )
-        try:
-            raw_path.unlink()
-        except OSError:
-            pass
         with state_lock:
-            warnings.extend(res.get("warnings", []))
             completed[idx] = {
-                "path": res["path"],
-                "duration": res["duration"],
-                "burned": res["burned"],
-                "pages": res["pages"],
+                "path": str(dest_path),
+                "duration": duration,
+                "burned": False,
+                "pages": int(assets.get("pages") or 0),
+                "assets": assets,
                 "engine": engine,
             }
             done_count = len(completed)
         save("running")
         update_stage(directory, "video", "running", done=done_count, total=total, engine=engine,
-                     message=f"Section {idx}/{total} finished: {dest_path.name}")
-        say(f"Completed video section {idx}/{total}", done_count)
+                     message=f"Original section {idx}/{total} saved; subtitle and overlay assets prepared.")
+        say(f"Saved original video section {idx}/{total}; SRT, ASS and overlay PNG assets are ready.", done_count)
 
     update_stage(directory, "video", "running", done=len(completed), total=total, engine=engine,
                  message=f"{engine}: {len(completed)}/{total} section videos already done.")
@@ -2056,13 +2063,19 @@ def run_video_stage(
                         work_dir=work_dir,
                         upscale_4k=upscale_4k,
                     )
+                    assets = prepare_section_assets(
+                        directory, index, str(text), float(result["duration"]),
+                        width=out_w, height=out_h, font_name=font_name, font_size=font_size,
+                        poetry=is_poetry, book_name=resolved_book_name, author_name=resolved_author_name,
+                    )
                     with state_lock:
                         warnings.extend(result.get("warnings", []))
                         completed[index] = {
                             "path": result["path"],
                             "duration": result["duration"],
-                            "burned": result["burned"],
-                            "pages": result["pages"],
+                            "burned": False,
+                            "pages": int(assets.get("pages") or 0),
+                            "assets": assets,
                             "engine": "short_audio_orange_local",
                         }
                         done_count = len(completed)
@@ -2078,8 +2091,8 @@ def run_video_stage(
                     generator(index, str(text), raw, audio)
                     if not raw.is_file() or raw.stat().st_size < 1000:
                         raise RuntimeError(f"{engine} finished section {index} but no usable MP4 was created.")
-                    # Immediately submit burn/overlay to background worker so next API call starts right away
-                    say(f"Received raw video for {destination.name}; burning overlays in background while requesting next section…")
+                    # Save the original and prepare reviewable assets in the background.
+                    say(f"Received raw video for {destination.name}; saving the original and preparing SRT/ASS/PNG assets…")
                     burn_futures[index] = burn_executor.submit(
                         _burn_worker,
                         index,
@@ -2103,7 +2116,7 @@ def run_video_stage(
 
         # Wait for any remaining background burn/overlay tasks to finish before combining
         if burn_futures:
-            say("Waiting for remaining background text/logo burns to finish…")
+            say("Waiting for remaining original-video saves and subtitle/overlay asset preparation…")
             for b_idx, fut in sorted(burn_futures.items()):
                 try:
                     fut.result()
@@ -2125,24 +2138,51 @@ def run_video_stage(
 
     if stopped and len(completed) == total and total:
         stopped = False
+    # Ensure every saved original has a matching reviewable asset set, including
+    # sections resumed from a checkpoint after an interrupted generation.
+    assets_dir = video_dir / "assets"
+    for idx in sorted(completed):
+        entry = completed[idx]
+        source_path = Path(str(entry.get("path") or ""))
+        if not source_path.is_file() or idx < 1 or idx > len(sections):
+            continue
+        asset_duration = float(entry.get("duration") or 0.0)
+        audio_path = audio_files[idx - 1] if idx - 1 < len(audio_files) else None
+        if audio_path and Path(str(audio_path)).is_file():
+            try:
+                measured_audio = float(probe_media(audio_path).get("duration") or 0.0)
+                if measured_audio > 0:
+                    asset_duration = measured_audio
+            except Exception:
+                pass
+        assets = prepare_section_assets(
+            directory, idx, str(sections[idx - 1]), asset_duration,
+            width=out_w, height=out_h, font_name=font_name, font_size=font_size,
+            poetry=is_poetry, book_name=resolved_book_name, author_name=resolved_author_name,
+        )
+        entry["assets"] = assets
+        entry["burned"] = False
+        save("running")
+        srt_path = assets.get("srt")
+        if srt_path and Path(str(srt_path)).is_file():
+            subtitle_files.append(str(srt_path))
+    subtitle_files = list(dict.fromkeys(subtitle_files))
+    subtitle_file = subtitle_files[0] if subtitle_files else None
+
     ordered = [completed[i] for i in sorted(completed)]
     final_clips: list[dict] = []
     if not stopped and len(completed) == total and total:
         update_stage(directory, "video", "completed", done=total, total=total, engine=engine,
-                     message=f"All {total} section videos finished.")
-        update_stage(directory, "combine", "running", done=0, total=1, engine=engine)
-        say("Combining section videos into clips…", total)
-        final_clips = combine_clips([e["path"] for e in ordered], video_dir, prefix, max_clip_seconds,
-                                    [e["duration"] for e in ordered])
-        update_stage(directory, "combine", "completed", done=len(final_clips), total=len(final_clips), engine=engine,
-                     message=f"{len(final_clips)} clip(s) of at most {max_clip_seconds / 60:g} minutes: "
-                             + ", ".join(Path(c["path"]).name for c in final_clips))
+                     message=f"All {total} original section videos saved; SRT, ASS and overlay PNG assets are ready.")
+        update_stage(directory, "combine", "not started", done=0, total=total, engine=engine,
+                     message="Ready. Review the subtitle assets, then click Burn and Combine.")
+        say("Original videos and reviewable subtitle/overlay assets are ready. Click Burn and Combine when satisfied.", total)
     elif stopped:
         update_stage(directory, "video", "stopped", done=len(completed), total=total, engine=engine,
                      message=f"Stopped after section {max(completed) if completed else 0}/{total}. Run again to resume.")
     save("stopped" if stopped else "completed", {
-        "final_clips": final_clips, "final_video": final_clips[0]["path"] if final_clips else None,
-        "subtitle_file": subtitle_file,
+        "final_clips": final_clips, "final_video": None,
+        "subtitle_file": subtitle_file, "subtitle_files": subtitle_files,
     })
     return {
         "status": "stopped" if stopped else "completed",
