@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -87,6 +88,49 @@ def list_existing_projects() -> list[str]:
     return [name for name, _modified in sorted(
         projects.items(), key=lambda item: (-item[1], item[0].casefold())
     )]
+
+
+def delete_project(project_name: Any) -> int:
+    """Permanently remove every project part folder registered to this project name.
+
+    Deletion is restricted to folders beneath OUTPUTS and uses project.json
+    metadata, so similarly named unrelated folders are never guessed.
+    """
+    requested = str(project_name or "").strip().casefold()
+    if not requested:
+        raise ValueError("Select an existing project.")
+
+    output_root = OUTPUTS.resolve()
+    targets: set[Path] = set()
+    for metadata_file in OUTPUTS.glob("**/project.json"):
+        metadata = _read_json(metadata_file)
+        if str(metadata.get("project_name") or "").strip().casefold() != requested:
+            continue
+        directory = metadata_file.parent.resolve()
+        if directory == output_root or output_root not in directory.parents:
+            continue
+        targets.add(directory)
+
+    if not targets:
+        raise FileNotFoundError(f"No project folders found for: {project_name}")
+
+    removed = 0
+    parent_candidates: set[Path] = set()
+    for directory in sorted(targets, key=lambda item: len(item.parts), reverse=True):
+        if directory.exists() and directory.is_dir():
+            shutil.rmtree(directory)
+            removed += 1
+        parent = directory.parent
+        if parent != output_root and output_root in parent.parents:
+            parent_candidates.add(parent)
+
+    # Remove now-empty project roots (for example outputs/BookProject).
+    for parent in sorted(parent_candidates, key=lambda item: len(item.parts), reverse=True):
+        try:
+            parent.rmdir()
+        except OSError:
+            pass
+    return removed
 
 
 def find_latest_project_directory(project_name: Any) -> Path:
