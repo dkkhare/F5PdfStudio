@@ -543,16 +543,16 @@ def _poetry_source_lines(
         for phrase in phrases:
             if not re.search(r"[,\.!?।॥…]$", phrase):
                 phrase += "."
-            display_lines.extend(
-                _wrap_poetry_phrase(
-                    phrase,
-                    wrap_width,
-                    font_name=font_name,
-                    font_size=font_size,
-                    width=width,
-                    height=height,
-                )
+            visual_lines = _wrap_poetry_phrase(
+                phrase,
+                wrap_width,
+                font_name=font_name,
+                font_size=font_size,
+                width=width,
+                height=height,
             )
+            for visual_line in visual_lines:
+                display_lines.extend(_wrap_words(visual_line, 16))
     return display_lines
 
 
@@ -648,8 +648,16 @@ def write_srt(
     audio_path: Any = None,
 ) -> int:
     blocks = []
+    limited_pages = []
+    for page in pages:
+        limited_lines: list[str] = []
+        for line in str(page or "").replace("\r", "").split("\n"):
+            if line.strip():
+                # Keep whole words intact; no generated SRT display line exceeds 16 chars.
+                limited_lines.extend(_wrap_words(line.strip(), 16))
+        limited_pages.append("\n".join(limited_lines))
     for number, (page, (start, end)) in enumerate(
-        zip(pages, page_timings(pages, duration, audio_path=audio_path)),
+        zip(limited_pages, page_timings(limited_pages, duration, audio_path=audio_path)),
         start=first_number,
     ):
         blocks.append(f"{number}\n{_srt_time(start + offset)} --> {_srt_time(end + offset)}\n{page}")
@@ -1792,6 +1800,8 @@ def combine_clips(
     prefix: str,
     max_seconds: float = DEFAULT_MAX_CLIP_SECONDS,
     durations: Optional[list[float]] = None,
+    transition_type: str = "Crossfade",
+    transition_seconds: float = 1.0,
 ) -> list[dict]:
     files = [Path(str(item)) for item in section_videos]
     if not files:
@@ -1800,6 +1810,11 @@ def combine_clips(
     out_dir.mkdir(parents=True, exist_ok=True)
     if durations is None or len(durations) != len(files):
         durations = [probe_media(file)["duration"] for file in files]
+    transition = str(transition_type or "Crossfade").strip().casefold()
+    if transition not in {"none", "crossfade", "fade through black"}:
+        raise ValueError(f"Unsupported section transition: {transition_type}")
+    transition_seconds = max(0.1, min(1.0, float(transition_seconds or 1.0)))
+    use_transition = transition != "none" and len(files) > 1
     for old in out_dir.glob(f"{glob_escape(prefix)}_final_*.mp4"):
         try:
             old.unlink()
@@ -1809,31 +1824,91 @@ def combine_clips(
     results = []
     for number, group in enumerate(groups, start=1):
         destination = out_dir / f"{prefix}_final_{number:02d}.mp4"
-        listing = out_dir / f"concat_{number:02d}.txt"
-        listing.write_text("\n".join(_concat_line(files[i]) for i in group) + "\n", encoding="utf-8")
         temporary = destination.with_name(destination.stem + ".tmp.mp4")
-        command = [_ffmpeg(), "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0",
-                   "-i", str(listing), "-c", "copy", "-movflags", "+faststart", str(temporary)]
-        completed = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace")
-        if completed.returncode != 0:
+        group_files = [files[i] for i in group]
+        group_durations = [float(durations[i]) for i in group]
+        if not use_transition or len(group_files) == 1:
+            listing = out_dir / f"concat_{number:02d}.txt"
+            listing.write_text("\n".join(_concat_line(file) for file in group_files) + "\n", encoding="utf-8")
             command = [_ffmpeg(), "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0",
-                       "-i", str(listing), "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
-                       "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(temporary)]
+                       "-i", str(listing), "-c", "copy", "-movflags", "+faststart", str(temporary)]
             completed = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace")
             if completed.returncode != 0:
-                raise RuntimeError(f"FFmpeg could not combine the clips:\n{completed.stderr[-1500:]}")
+                command = [_ffmpeg(), "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0",
+                           "-i", str(listing), "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+                           "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(temporary)]
+                completed = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace")
+                if completed.returncode != 0:
+                    raise RuntimeError(f"FFmpeg could not combine the clips:\n{completed.stderr[-1500:]}")
+            try:
+                listing.unlink()
+            except OSError:
+                pass
+        else:
+            infos = [probe_media(file) for file in group_files]
+            for file, info in zip(group_files, infos):
+                if not info["has_video"] or info["duration"] <= transition_seconds:
+                    raise RuntimeError(
+                        f"{file.name} must contain video longer than {transition_seconds:.1f} seconds "
+                        "to apply the selected transition."
+                    )
+            command = [_ffmpeg(), "-y", "-hide_banner", "-loglevel", "error"]
+            for file in group_files:
+                command += ["-i", str(file)]
+            audio_input_indices: list[int] = []
+            next_input = len(group_files)
+            for info, duration in zip(infos, group_durations):
+                if info["has_audio"]:
+                    audio_input_indices.append(len(audio_input_indices))
+                else:
+                    command += ["-f", "lavfi", "-t", f"{duration:.3f}", "-i",
+                                "anullsrc=channel_layout=stereo:sample_rate=48000"]
+                    audio_input_indices.append(next_input)
+                    next_input += 1
+            filters: list[str] = []
+            for i in range(len(group_files)):
+                filters.append(f"[{i}:v]settb=AVTB,setpts=PTS-STARTPTS,fps=25,format=yuv420p[v{i}]")
+            video_label = "[v0]"
+            cumulative = group_durations[0]
+            xfade_type = "fade" if transition == "crossfade" else "fadeblack"
+            for i in range(1, len(group_files)):
+                offset = max(0.0, cumulative - transition_seconds)
+                output_label = f"[vx{i}]"
+                filters.append(
+                    f"{video_label}[v{i}]xfade=transition={xfade_type}:duration={transition_seconds:.3f}:"
+                    f"offset={offset:.3f}{output_label}"
+                )
+                video_label = output_label
+                cumulative += group_durations[i] - transition_seconds
+            for i, input_index in enumerate(audio_input_indices):
+                filters.append(f"[{input_index}:a]aresample=48000,asetpts=PTS-STARTPTS[a{i}]")
+            audio_label = "[a0]"
+            for i in range(1, len(group_files)):
+                output_label = f"[ax{i}]"
+                filters.append(
+                    f"{audio_label}[a{i}]acrossfade=d={transition_seconds:.3f}:c1=tri:c2=tri{output_label}"
+                )
+                audio_label = output_label
+            command += [
+                "-filter_complex", ";".join(filters),
+                "-map", video_label, "-map", audio_label,
+                "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+                "-movflags", "+faststart", str(temporary),
+            ]
+            completed = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace")
+            if completed.returncode != 0:
+                raise RuntimeError(f"FFmpeg could not apply {transition_type} transition:\n{completed.stderr[-1800:]}")
         temporary.replace(destination)
-        try:
-            listing.unlink()
-        except OSError:
-            pass
+        effective_seconds = sum(group_durations)
+        if use_transition and len(group_files) > 1:
+            effective_seconds -= transition_seconds * (len(group_files) - 1)
         results.append({
             "path": str(destination),
             "sections": [i + 1 for i in group],
-            "seconds": sum(durations[i] for i in group),
+            "seconds": effective_seconds,
         })
     return results
-
 
 def glob_escape(value: str) -> str:
     return re.sub(r"([\[\]*?])", r"[\1]", value)
@@ -2421,6 +2496,14 @@ def write_project_srt(project_dir: Any, sections: list[str], ordered: list[dict]
     blocks: list[str] = []
     for text, entry in zip(sections, ordered):
         pages = paginate_text(text, chars, lines_l, preserve_lines=poetry)
+        pages = [
+            "\n".join(
+                wrapped
+                for line in page.splitlines() if line.strip()
+                for wrapped in _wrap_words(line.strip(), 16)
+            )
+            for page in pages
+        ]
         for page, (start, end) in zip(pages, page_timings(pages, entry["duration"])):
             blocks.append(f"{number}\n{_srt_time(start + offset)} --> {_srt_time(end + offset)}\n{page}")
             number += 1
@@ -2433,6 +2516,7 @@ def write_project_srt(project_dir: Any, sections: list[str], ordered: list[dict]
 def burn_and_combine_existing_videos(
     project_dir: Any,
     max_clip_seconds: float = DEFAULT_MAX_CLIP_SECONDS,
+    transition_type: str = "Crossfade",
 ) -> dict:
     """Re-burn every clean original section video, overwrite processed outputs, then combine."""
     directory = Path(str(project_dir)).expanduser()
@@ -2556,6 +2640,8 @@ def burn_and_combine_existing_videos(
         prefix,
         float(max_clip_seconds),
         durations,
+        transition_type=transition_type,
+        transition_seconds=1.0,
     )
     update_stage(
         directory, "combine", "completed", done=len(clips), total=len(clips),
@@ -2570,9 +2656,9 @@ def burn_and_combine_existing_videos(
     }
 
 
-def combine_existing_videos(project_dir: Any, max_clip_seconds: float = DEFAULT_MAX_CLIP_SECONDS) -> dict:
+def combine_existing_videos(project_dir: Any, max_clip_seconds: float = DEFAULT_MAX_CLIP_SECONDS, transition_type: str = "Crossfade") -> dict:
     """Backward-compatible entry point; now burns all originals before combining."""
-    return burn_and_combine_existing_videos(project_dir, max_clip_seconds)
+    return burn_and_combine_existing_videos(project_dir, max_clip_seconds, transition_type)
 
 
 __all__ = [
