@@ -1537,24 +1537,47 @@ def _live_video_job(label, runner, finalize):
     def _format_live_line(message, done, total):
         elapsed_sec = max(0.0, time.monotonic() - started)
         elapsed_hms = _clock(elapsed_sec)
+        active_match = re.search(
+            r"(?:generating|processing|rendering)\s+(?:video\s+)?section\s+(\d+)\s*/\s*(\d+)",
+            str(message or ""), re.I,
+        )
         if done is not None and total:
-            done_int = int(done)
-            total_int = int(total)
+            done_int = max(0, int(done))
+            total_int = max(1, int(total))
             base_done = timing_state["initial_done"] if timing_state["initial_done"] is not None else done_int
             session_done = max(0, done_int - base_done)
             remaining = max(0, total_int - done_int)
             if remaining == 0:
+                eta_seconds = 0
                 eta_str = "00:00:00"
             elif session_done > 0:
-                eta_str = _clock((elapsed_sec / session_done) * remaining)
+                eta_seconds = (elapsed_sec / session_done) * remaining
+                eta_str = _clock(eta_seconds)
             else:
-                eta_str = "Calculating after current section…"
-            return (
-                f"{label}: {message}\n"
-                f"Sections done: {done_int}/{total_int}\n"
-                f"Elapsed: {elapsed_hms} | ETA: {eta_str}"
+                eta_seconds = None
+                eta_str = "Calculating after first completed section…"
+            finish_str = (
+                (datetime.now() + timedelta(seconds=eta_seconds)).strftime("%I:%M:%S %p")
+                if eta_seconds is not None else "Calculating…"
             )
-        return f"{label}: {message}\nElapsed: {elapsed_hms}"
+            active_text = (
+                f"{active_match.group(1)}/{active_match.group(2)}"
+                if active_match else "Finishing current work / waiting for next section"
+            )
+            return (
+                f"{label} — CURRENT PRODUCTION STATUS\n"
+                f"Total sections: {total_int}\n"
+                f"Section video currently under process: {active_text}\n"
+                f"Total section videos generated: {done_int}/{total_int}\n"
+                f"Elapsed time: {elapsed_hms}\n"
+                f"Estimated remaining time: {eta_str}\n"
+                f"Estimated finish time: {finish_str}\n"
+                f"Latest activity: {message}"
+            )
+        return (
+            f"{label} — CURRENT PRODUCTION STATUS\n"
+            f"Latest activity: {message}\nElapsed time: {elapsed_hms}"
+        )
 
     while True:
         try:
@@ -1812,7 +1835,7 @@ def start_video_generation(
         event_type = event.get("type")
         if event_type == "progress":
             active_match = re.search(
-                r"(?:generating|processing|rendering)\\s+(?:video\\s+)?section\\s+(\\d+)\\s*/\\s*(\\d+)",
+                r"(?:generating|processing|rendering)\s+(?:video\s+)?section\s+(\d+)\s*/\s*(\d+)",
                 str(event.get("message") or ""), re.I,
             )
             active_section = (
@@ -1820,15 +1843,15 @@ def start_video_generation(
                 if active_match else "Finishing current work / waiting for next section"
             )
             last_status = (
-                "CURRENT VIDEO PRODUCTION STATUS\\n"
-                f"Total sections: {event.get('total', len(sections))}\\n"
-                f"Section video currently under process: {active_section}\\n"
-                f"Total section videos generated: {event.get('current', 0)}/{event.get('total', len(sections))}\\n"
-                f"Progress: {event.get('percentage', 0):.1f}%\\n"
-                f"Elapsed time: {event.get('elapsed', '')}\\n"
-                f"Estimated remaining time: {event.get('eta', '')}\\n"
-                f"Expected completion: {event.get('finish', '')}\\n"
-                f"Latest activity: {event.get('message', '')}\\n"
+                "CURRENT VIDEO PRODUCTION STATUS\n"
+                f"Total sections: {event.get('total', len(sections))}\n"
+                f"Section video currently under process: {active_section}\n"
+                f"Total section videos generated: {event.get('current', 0)}/{event.get('total', len(sections))}\n"
+                f"Progress: {event.get('percentage', 0):.1f}%\n"
+                f"Elapsed time: {event.get('elapsed', '')}\n"
+                f"Estimated remaining time: {event.get('eta', '')}\n"
+                f"Expected completion: {event.get('finish', '')}\n"
+                f"Latest activity: {event.get('message', '')}\n"
                 "A checkpoint is saved after every completed MP4 section."
             )
             yield last_status, None, None, None, event.get("percentage", 0)
