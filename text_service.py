@@ -95,6 +95,10 @@ def split_for_tts(
 
     text = clean_text(text)
 
+    # A line containing only asterisks is a visual separator, not spoken text.
+    # Convert it to a blank line before chapter/section splitting for every book type.
+    text = re.sub(r"(?m)^[ \\t]*\\*+[ \\t]*$", "", text)
+
     if not text:
         return []
 
