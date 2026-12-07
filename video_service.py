@@ -745,6 +745,7 @@ def generate_talking_head_project(
         "section_videos": result["section_videos"],
         "subtitle_file": result["subtitle_file"],
         "subtitle_files": result.get("subtitle_files") or [],
+        "asset_files": result.get("asset_files") or [],
         "subtitles_burned": False,
         "final_video": result["final_video"],
         "final_clips": [c["path"] for c in clips],
