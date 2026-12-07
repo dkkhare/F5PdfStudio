@@ -2237,23 +2237,118 @@ def write_project_srt(project_dir: Any, sections: list[str], ordered: list[dict]
     return str(destination)
 
 
-def combine_existing_videos(project_dir: Any, max_clip_seconds: float = DEFAULT_MAX_CLIP_SECONDS) -> dict:
-    """Combine the finished section videos of a project (also usable after a Stop)."""
+def burn_and_combine_existing_videos(
+    project_dir: Any,
+    max_clip_seconds: float = DEFAULT_MAX_CLIP_SECONDS,
+) -> dict:
+    """Re-burn every clean original section video, overwrite processed outputs, then combine."""
     directory = Path(str(project_dir)).expanduser()
+    video_dir = video_directory(directory)
     section_dir = video_section_directory(directory)
-    book, part = project_identity(directory)
-    prefix = project_prefix(book, part)
-    files = sorted(
-        (f for f in section_dir.glob(f"{glob_escape(prefix)}_*.mp4") if re.search(r"_(\d+)\.mp4$", f.name)),
-        key=lambda f: int(re.search(r"_(\d+)\.mp4$", f.name).group(1)),
+    processed_dir = video_dir / "processed"
+    assets_dir = video_dir / "assets"
+    processed_dir.mkdir(parents=True, exist_ok=True)
+    assets_dir.mkdir(parents=True, exist_ok=True)
+
+    state = _read_json(directory / "project_state.json")
+    checkpoint = _read_json(video_dir / "video_checkpoint.json")
+    settings = checkpoint.get("settings") or {}
+    if int(settings.get("raw_originals_version") or 0) != 1:
+        raise RuntimeError(
+            "These section videos were created by the older automatic-burn workflow. "
+            "Their clean originals were not retained. Run Generate / Resume Video once "
+            "with the updated workflow to save clean originals, then click Burn and Combine."
+        )
+
+    stored_sections = _read_json(directory / "sections.json")
+    sections = stored_sections.get("sections")
+    if not isinstance(sections, list) or not sections:
+        raise RuntimeError("The reviewed TTS sections could not be found. Reopen the Text Editor and detect sections first.")
+
+    book_name, part_number, author_name = project_meta(directory)
+    prefix = project_prefix(book_name, part_number)
+    raw_files = sorted(
+        (
+            file for file in section_dir.glob(f"{glob_escape(prefix)}_*.mp4")
+            if re.search(r"_(\d+)\.mp4$", file.name)
+        ),
+        key=lambda file: int(re.search(r"_(\d+)\.mp4$", file.name).group(1)),
     )
-    if not files:
-        raise RuntimeError("No finished section videos were found in " + str(section_dir))
-    update_stage(directory, "combine", "running", done=0, total=1)
-    clips = combine_clips(files, video_directory(directory), prefix, max_clip_seconds)
-    update_stage(directory, "combine", "completed", done=len(clips), total=len(clips),
-                 message=f"{len(clips)} clip(s) from {len(files)} section videos.")
-    return {"final_clips": clips, "final_video": clips[0]["path"], "section_videos": [str(f) for f in files]}
+    if not raw_files:
+        raise RuntimeError(f"No original section videos were found in {section_dir}.")
+
+    resolution = str(state.get("output_resolution") or settings.get("output_resolution") or "3840x2160")
+    match = re.match(r"\s*(\d+)\s*[xX*]\s*(\d+)", resolution)
+    width, height = (int(match.group(1)), int(match.group(2))) if match else (3840, 2160)
+    upscale_4k = bool(settings.get("upscale_4k", True))
+    font_name = str(state.get("subtitle_font") or settings.get("font") or "Nirmala UI")
+    font_size = int(state.get("subtitle_font_size") or settings.get("font_size") or 70)
+    poetry = str(state.get("book_type") or settings.get("book_type") or "").strip().casefold() == "poetry"
+    mux_audio = bool(settings.get("mux_audio", False))
+
+    update_stage(directory, "combine", "running", done=0, total=len(raw_files),
+                 message="Burning every original section video into video/processed.")
+    processed_files: list[Path] = []
+    durations: list[float] = []
+    for position, source in enumerate(raw_files, start=1):
+        match_index = re.search(r"_(\d+)\.mp4$", source.name)
+        section_index = int(match_index.group(1))
+        if section_index < 1 or section_index > len(sections):
+            raise RuntimeError(
+                f"Section video {source.name} has no matching reviewed TTS section in sections.json."
+            )
+        destination = processed_dir / source.name
+        audio_path = find_audio_section(directory, section_index)
+        result = finalize_section_video(
+            source,
+            destination,
+            str(sections[section_index - 1]),
+            audio_path=audio_path,
+            mux_audio=mux_audio,
+            burn=True,
+            width=width,
+            height=height,
+            fps=int(settings.get("fps") or DEFAULT_VIDEO_FPS),
+            font_name=font_name,
+            font_size=font_size,
+            poetry=poetry,
+            poetry_mode=poetry,
+            book_name=book_name,
+            author_name=author_name,
+            work_dir=assets_dir,
+            upscale_4k=upscale_4k,
+            freeze_after_audio=True,
+        )
+        processed_files.append(destination)
+        durations.append(float(result["duration"]))
+        update_stage(
+            directory, "combine", "running", done=position, total=len(raw_files),
+            message=f"Burned section {position}/{len(raw_files)}: {destination.name}",
+        )
+
+    clips = combine_clips(
+        processed_files,
+        processed_dir,
+        prefix,
+        float(max_clip_seconds),
+        durations,
+    )
+    update_stage(
+        directory, "combine", "completed", done=len(clips), total=len(clips),
+        message=f"Burned all {len(processed_files)} section videos and created {len(clips)} combined clip(s) in {processed_dir}.",
+    )
+    return {
+        "final_clips": clips,
+        "final_video": clips[0]["path"] if clips else None,
+        "section_videos": [str(file) for file in raw_files],
+        "processed_section_videos": [str(file) for file in processed_files],
+        "output_directory": str(processed_dir),
+    }
+
+
+def combine_existing_videos(project_dir: Any, max_clip_seconds: float = DEFAULT_MAX_CLIP_SECONDS) -> dict:
+    """Backward-compatible entry point; now burns all originals before combining."""
+    return burn_and_combine_existing_videos(project_dir, max_clip_seconds)
 
 
 __all__ = [
@@ -2263,5 +2358,5 @@ __all__ = [
     "video_directory", "video_section_directory", "video_section_path",
     "get_canonical_sections", "load_matching_sections", "update_stage", "read_pipeline", "format_pipeline_status",
     "probe_media", "paginate_text", "layout_for", "finalize_section_video", "group_by_duration",
-    "combine_clips", "split_audio", "generate_in_pieces", "run_video_stage", "combine_existing_videos", "write_project_srt",
+    "combine_clips", "split_audio", "generate_in_pieces", "run_video_stage", "combine_existing_videos", "burn_and_combine_existing_videos", "write_project_srt",
 ]
