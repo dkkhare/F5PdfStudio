@@ -1368,15 +1368,15 @@ def _video_outputs(result):
             str(path) for path in subtitle_files
             if path and Path(str(path)).is_file()
         )
+    else:
+        subtitle_file = result.get("subtitle_file")
+        if subtitle_file and Path(str(subtitle_file)).is_file():
+            downloads.append(str(subtitle_file))
     asset_files = result.get("asset_files") or []
     downloads.extend(
         str(path) for path in asset_files
         if path and Path(str(path)).is_file()
     )
-    else:
-        subtitle_file = result.get("subtitle_file")
-        if subtitle_file and Path(str(subtitle_file)).is_file():
-            downloads.append(str(subtitle_file))
     preview = clips[0] if clips else (
         next((path for path in downloads if str(path).lower().endswith(".mp4")), None)
     )
