@@ -66,6 +66,7 @@ from project_service import (
     load_project_state,
     open_or_create_project,
     save_project_state,
+    delete_project as delete_project_files,
 )
 
 from video_service import (
@@ -203,6 +204,36 @@ def refresh_project_list(current_selection=None):
     choices = [NEW_PROJECT_CHOICE, *list_existing_projects()]
     selected = current_selection if current_selection in choices else NEW_PROJECT_CHOICE
     return gr.Dropdown(choices=choices, value=selected)
+
+def request_project_deletion(project_name):
+    if not project_name or project_name == NEW_PROJECT_CHOICE:
+        raise gr.Error("Select an existing project before deleting.")
+    return (
+        gr.update(visible=True),
+        f"Delete project '{project_name}' and ALL its files? This cannot be undone."
+    )
+
+
+def cancel_project_deletion():
+    return gr.update(visible=False), ""
+
+
+def confirm_project_deletion(project_name):
+    if not project_name or project_name == NEW_PROJECT_CHOICE:
+        raise gr.Error("Select an existing project before deleting.")
+    try:
+        removed = delete_project_files(project_name)
+    except Exception as exc:
+        raise gr.Error(f"Could not delete project '{project_name}':\\n{exc}") from exc
+    choices = [NEW_PROJECT_CHOICE, *list_existing_projects()]
+    return (
+        gr.Dropdown(choices=choices, value=NEW_PROJECT_CHOICE),
+        f"Project '{project_name}' and its project folders were deleted. Removed {removed} folder(s).",
+        "",
+        "Project deleted. Create or select another project.",
+        gr.update(visible=False),
+        "",
+    )
 
 
 def open_selected_project(selection):
@@ -2273,6 +2304,13 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
         with gr.Row():
             existing_project = gr.Dropdown(choices=[NEW_PROJECT_CHOICE, *list_existing_projects()], value=NEW_PROJECT_CHOICE, label="Existing project / New project")
             refresh_projects_button = gr.Button("Refresh project list")
+            delete_project_button = gr.Button("Delete project", variant="stop")
+        with gr.Row():
+            with gr.Column(visible=False) as delete_project_confirmation:
+                delete_project_warning = gr.Markdown()
+                with gr.Row():
+                    confirm_delete_project_button = gr.Button("Yes, permanently delete project", variant="stop")
+                    cancel_delete_project_button = gr.Button("Cancel")
         with gr.Row():
             project_name = gr.Textbox(label="Project name")
             book_name = gr.Textbox(label="Book name")
@@ -2652,6 +2690,25 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
     unload_ollama_button.click(fn=unload_ollama_from_ui, inputs=ollama_model, outputs=ollama_status)
     project_event = project_button.click(fn=prepare_project, inputs=[project_name, book_name, part_number, author_name], outputs=[project_status, project_output_path])
     refresh_projects_button.click(fn=refresh_project_list, inputs=existing_project, outputs=existing_project)
+    delete_project_button.click(
+        fn=request_project_deletion,
+        inputs=existing_project,
+        outputs=[delete_project_confirmation, delete_project_warning],
+    )
+    cancel_delete_project_button.click(
+        fn=cancel_project_deletion,
+        inputs=[],
+        outputs=[delete_project_confirmation, delete_project_warning],
+    )
+    confirm_delete_project_button.click(
+        fn=confirm_project_deletion,
+        inputs=existing_project,
+        outputs=[
+            existing_project, project_status, project_output_path,
+            pipeline_status_box, delete_project_confirmation, delete_project_warning,
+        ],
+        concurrency_id="project_deletion",
+    )
 
     correction_engine.change(
         fn=_correction_engine_visibility, inputs=[correction_engine],
