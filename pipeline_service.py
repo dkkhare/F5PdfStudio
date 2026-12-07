@@ -480,7 +480,8 @@ def _wrap_poetry_phrase(
         draw = ImageDraw.Draw(Image.new("RGB", (1, 1)))
         margin_l = max(24, int(round(58.0 * (width / REF_BASE_WIDTH))))
         margin_r = max(48, int(round((width * 0.50) + (58.0 * (width / REF_BASE_WIDTH)))))
-        available_width = max(100, int(width) - margin_l - margin_r)
+        # Leave a little visual breathing room so the subtitle line does not touch the right-half safe edge.
+        available_width = max(100, int((int(width) - margin_l - margin_r) * 0.88))
         words = str(phrase or "").split()
         lines: list[str] = []
         current = ""
