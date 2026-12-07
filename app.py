@@ -1476,6 +1476,7 @@ def _video_status_text(label, result, extra=""):
 def _live_video_job(label, runner, finalize):
     events = queue.Queue()
     box = {}
+    log_lines = []
     timing_state = {"initial_done": None, "last_done": 0}
 
     def notify(message, done=None, total=None):
@@ -1527,11 +1528,25 @@ def _live_video_job(label, runner, finalize):
             continue
         if kind == "end":
             break
-        yield _format_live_line(message, done, total), gr.update(), gr.update()
+        log_lines.append(str(message))
+        if len(log_lines) > 100:
+            del log_lines[:-100]
+        live_text = _format_live_line(message, done, total)
+        live_text += "\n\n========== RECENT EXECUTION LOG (latest 100 events) ==========\n"
+        live_text += "\n".join(log_lines)
+        yield live_text, gr.update(), gr.update()
     if "error" in box:
-        raise gr.Error(f"{label} failed:\n{box['error']}") from box["error"]
-    yield finalize(box["result"])
-
+        error_text = f"{label} failed:\n{box['error']}"
+        if log_lines:
+            error_text += "\n\n========== EXECUTION LOG ==========\n" + "\n".join(log_lines)
+        raise gr.Error(error_text) from box["error"]
+    final_outputs = finalize(box["result"])
+    if isinstance(final_outputs, tuple) and final_outputs and isinstance(final_outputs[0], str) and log_lines:
+        final_outputs = (
+            final_outputs[0] + "\n\n========== EXECUTION LOG (latest 100 events) ==========\n" + "\n".join(log_lines),
+            *final_outputs[1:],
+        )
+    yield final_outputs
 
 # ---- small caches that let extraction / correction resume after Stop ----
 _TEXT_CACHE = Path(__file__).resolve().parent / "outputs" / "_text_cache"
@@ -2098,6 +2113,7 @@ def start_remote_ltx23_video_generation(
         "manual_audio_sha256": _file_sha(manual_audio_copy),
     }
     base_prompt = str(ltx23_prompt or "").strip()
+    status_notifier = {"notify": None}
 
     def generate_one(index, _section_text, destination, audio_file):
         source = audio_file or (Path(manual_audio_copy) if manual_audio_copy and Path(manual_audio_copy).is_file() else None)
@@ -2114,6 +2130,10 @@ def start_remote_ltx23_video_generation(
                 image_path=image_copy or None,
                 audio_path=piece_audio,
                 timeout=3600,
+                on_status=(
+                    lambda message: status_notifier["notify"](str(message))
+                    if status_notifier.get("notify") else None
+                ),
             )
 
         pipeline.generate_in_pieces(render, destination, Path(source), max_piece, destination.parent, destination.stem)
@@ -2122,6 +2142,11 @@ def start_remote_ltx23_video_generation(
     label = f"{workflow_name} (LTX API worker pool)"
 
     def runner(notify):
+        status_notifier["notify"] = notify
+        notify(
+            "LTX API generation configured. Poem text is not sent. "
+            "The section audio is uploaded; only an optional visual prompt is included."
+        )
         return _remote_video_sections(
             engine=engine_name, project_dir=project_dir, sections=sections, settings=settings, generator=generate_one,
             mux_audio=False, require_audio=not manual_audio_copy, burn=burn_text, resolution=output_resolution,
@@ -2676,7 +2701,13 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
             )
             with gr.Row():
                 generate_ltx23_button = gr.Button("Generate / Resume LTX video", variant="primary")
-            ltx23_status = gr.Textbox(label="LTX API generation status", lines=8, interactive=False, elem_classes=["status-output"])
+            ltx23_status = gr.Textbox(
+                label="LTX API request / response / execution log",
+                lines=22,
+                max_lines=40,
+                interactive=False,
+                elem_classes=["status-output"],
+            )
             ltx23_preview = gr.Video(label="LTX-2.3 result")
             ltx23_download = gr.File(label="Download combined clips / section videos", file_count="multiple")
 
