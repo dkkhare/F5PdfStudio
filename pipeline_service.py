@@ -591,21 +591,67 @@ def _srt_time(seconds: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{secs:02d},{millis:03d}"
 
 
-def page_timings(pages: list[str], duration: float) -> list[tuple[float, float]]:
+def page_timings(
+    pages: list[str],
+    duration: float,
+    audio_path: Any = None,
+) -> list[tuple[float, float]]:
+    if not pages:
+        return []
+    duration = max(0.01, float(duration))
     weights = [max(1, len(re.sub(r"\s+", "", page))) for page in pages]
     total = float(sum(weights)) or 1.0
-    cursor = 0.0
-    result = []
-    for position, weight in enumerate(weights):
-        end = duration if position == len(weights) - 1 else cursor + duration * weight / total
-        result.append((cursor, end))
-        cursor = end
-    return result
+    expected: list[float] = []
+    cumulative = 0.0
+    for weight in weights[:-1]:
+        cumulative += weight
+        expected.append(duration * cumulative / total)
+
+    # Use actual pauses in the section audio when available. This moves cue changes
+    # onto natural spoken pauses (e.g. the 10.250s break in the user's example).
+    pauses: list[float] = []
+    if audio_path and Path(str(audio_path)).is_file() and len(pages) > 1:
+        try:
+            pauses = silence_midpoints(audio_path, noise_db=-35, min_silence=0.18)
+        except Exception:
+            pauses = []
+
+    boundaries = [0.0]
+    used_pauses: list[float] = []
+    min_gap = max(0.30, duration * 0.01)
+    for index, target in enumerate(expected):
+        remaining = len(pages) - index - 1
+        low = boundaries[-1] + min_gap
+        high = duration - (remaining * min_gap)
+        candidates = [
+            pause for pause in pauses
+            if low <= pause <= high and all(abs(pause - used) > 0.05 for used in used_pauses)
+        ]
+        boundary = target
+        if candidates:
+            nearest = min(candidates, key=lambda pause: abs(pause - target))
+            if abs(nearest - target) <= max(2.5, duration * 0.12):
+                boundary = nearest
+                used_pauses.append(nearest)
+        boundary = min(high, max(low, boundary))
+        boundaries.append(boundary)
+    boundaries.append(duration)
+    return [(boundaries[i], boundaries[i + 1]) for i in range(len(pages))]
 
 
-def write_srt(pages: list[str], duration: float, path: Path, offset: float = 0.0, first_number: int = 1) -> int:
+def write_srt(
+    pages: list[str],
+    duration: float,
+    path: Path,
+    offset: float = 0.0,
+    first_number: int = 1,
+    audio_path: Any = None,
+) -> int:
     blocks = []
-    for number, (page, (start, end)) in enumerate(zip(pages, page_timings(pages, duration)), start=first_number):
+    for number, (page, (start, end)) in enumerate(
+        zip(pages, page_timings(pages, duration, audio_path=audio_path)),
+        start=first_number,
+    ):
         blocks.append(f"{number}\n{_srt_time(start + offset)} --> {_srt_time(end + offset)}\n{page}")
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     Path(path).write_text("\n\n".join(blocks) + "\n", encoding="utf-8-sig")
@@ -1361,6 +1407,7 @@ def prepare_section_assets(
     poetry: bool = False,
     book_name: str = "",
     author_name: str = "",
+    audio_path: Any = None,
 ) -> dict:
     """Create reviewable SRT/ASS and overlay PNG assets without modifying the source MP4."""
     project_dir = Path(str(project_dir)).expanduser()
@@ -1379,7 +1426,7 @@ def prepare_section_assets(
         height=height,
     )
     srt_path = assets_dir / f"{stem}.srt"
-    write_srt(pages, max(0.01, float(duration)), srt_path)
+    write_srt(pages, max(0.01, float(duration)), srt_path, audio_path=audio_path)
     ass_path = srt_path.with_suffix(".ass")
     _srt_to_ass(
         srt_path,
@@ -1613,7 +1660,7 @@ def finalize_section_video(
                 font_name=font_name, font_size=font_size, width=out_w, height=out_h,
             )
             srt_file = work / f"{destination.stem}.srt"
-            write_srt(pages, duration, srt_file)
+            write_srt(pages, duration, srt_file, audio_path=audio_path)
             ass_file = srt_file.with_suffix(".ass")
             _srt_to_ass(
                 srt_file,
@@ -2111,6 +2158,7 @@ def run_video_stage(
             poetry=is_poetry,
             book_name=resolved_book_name,
             author_name=resolved_author_name,
+            audio_path=audio_path,
         )
         with state_lock:
             completed[idx] = {
@@ -2177,6 +2225,7 @@ def run_video_stage(
                         directory, index, str(text), float(result["duration"]),
                         width=out_w, height=out_h, font_name=font_name, font_size=font_size,
                         poetry=is_poetry, book_name=resolved_book_name, author_name=resolved_author_name,
+                        audio_path=audio,
                     )
                     with state_lock:
                         warnings.extend(result.get("warnings", []))
@@ -2273,6 +2322,7 @@ def run_video_stage(
                 directory, idx, str(sections[idx - 1]), asset_duration,
                 width=out_w, height=out_h, font_name=font_name, font_size=font_size,
                 poetry=is_poetry, book_name=resolved_book_name, author_name=resolved_author_name,
+                audio_path=audio_path,
             )
         else:
             # Preserve a reviewed SRT across Generate/Resume; only rebuild missing assets.
