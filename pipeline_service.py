@@ -469,38 +469,39 @@ def layout_for(width: int, height: int, font_size: int) -> tuple[int, int]:
     return chars, lines
 
 
-def _poetry_source_lines(text: str) -> list[str]:
+def _poetry_source_lines(text: str, max_chars: int = 36) -> list[str]:
+    """Preserve explicit source lines, split at spoken punctuation, then wrap for subtitles.
+
+    A comma, Hindi danda or sentence mark ends a display phrase. Never join that
+    phrase to the next source line: doing so was collapsing multiple Hindi verses
+    into one SRT cue when the next line ended in danda punctuation.
+    """
     raw_lines = [
         re.sub(r"[ \t]+", " ", line).strip()
-        for line in str(text or "").replace("\r", "").split("\n")
+        for line in str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
         if line.strip()
     ]
-    recovered: list[str] = []
-    pending = ""
+    display_lines: list[str] = []
+    wrap_width = max(28, int(max_chars or 36))
     for raw in raw_lines:
-        cleaned = re.sub(r"\s+([,.;!?।])", r"\1", raw).strip()
-        cleaned = re.sub(r",\.", ",", cleaned)
-        parts = [p.strip() for p in re.split(r"(?<=[,.])\s+", cleaned) if p.strip()]
-        for part in parts:
-            chunk = f"{pending} {part}".strip() if pending else part
-            if chunk.endswith((",", ".")):
-                recovered.append(chunk)
-                pending = ""
-            else:
-                pending = chunk
-    if pending:
-        if pending.endswith("।"):
-            pending = pending[:-1].rstrip() + "."
-        elif not pending.endswith((",", ".")):
-            pending = pending.rstrip(" ;:!?") + "."
-        recovered.append(pending)
-    return recovered
+        cleaned = re.sub(r"\s+([,.;:!?।॥…])", r"\1", raw).strip()
+        cleaned = re.sub(r",\.$", ",", cleaned)
+        phrases = [
+            phrase.strip()
+            for phrase in re.split(r"(?<=[,;:.!?।॥…])\s+", cleaned)
+            if phrase.strip()
+        ]
+        for phrase in phrases:
+            if not re.search(r"[,;:.!?।॥…]$", phrase):
+                phrase += "."
+            display_lines.extend(_wrap_words(phrase, wrap_width))
+    return display_lines
 
 
 def paginate_text(text: str, max_chars: int = 36, max_lines: int = 4, preserve_lines: bool = False) -> list[str]:
     raw = str(text or "").replace("\r", "")
     if preserve_lines:
-        source_lines = _poetry_source_lines(raw)
+        source_lines = _poetry_source_lines(raw, max_chars)
         pages = [
             "\n".join(source_lines[index:index + 4])
             for index in range(0, len(source_lines), 4)
@@ -1272,6 +1273,77 @@ def _append_video_overlays(
     return current_v_label, used_complex
 
 
+def prepare_section_assets(
+    project_dir: Any,
+    section_index: int,
+    text: str,
+    duration: float,
+    *,
+    width: int = TARGET_4K_WIDTH,
+    height: int = TARGET_4K_HEIGHT,
+    font_name: str = "Nirmala UI",
+    font_size: int = 70,
+    poetry: bool = False,
+    book_name: str = "",
+    author_name: str = "",
+) -> dict:
+    """Create reviewable SRT/ASS and overlay PNG assets without modifying the source MP4."""
+    project_dir = Path(str(project_dir)).expanduser()
+    assets_dir = video_directory(project_dir) / "assets"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    stem = section_stem(*project_identity(project_dir), int(section_index))
+    chars, lines_l = layout_for(width, height, font_size)
+    pages = paginate_text(
+        text,
+        chars,
+        4 if poetry else lines_l,
+        preserve_lines=bool(poetry),
+    )
+    srt_path = assets_dir / f"{stem}.srt"
+    write_srt(pages, max(0.01, float(duration)), srt_path)
+    ass_path = srt_path.with_suffix(".ass")
+    _srt_to_ass(
+        srt_path,
+        ass_path,
+        width=int(width),
+        height=int(height),
+        font_name=str(font_name or "Nirmala UI"),
+        font_size=int(font_size or 70),
+        poetry=bool(poetry),
+        poetry_mode=bool(poetry),
+    )
+
+    sx = max(64, int(width)) / REF_BASE_WIDTH
+    sy = max(64, int(height)) / REF_BASE_HEIGHT
+    logo_file = _resolve_first_existing_asset(
+        ("logo.png", "saraswati_logo2.jpg", "saraswati_logo2.png"),
+        project_dir=project_dir,
+        fallback_path=project_dir / "assets",
+    )
+    logo_png = None
+    if logo_file and logo_file.is_file():
+        logo_png = _prepare_transparent_logo(
+            logo_file,
+            assets_dir / f"logo_clean_{stem}.png",
+            target_px=max(24, int(round(LOGO_SIZE_PX * min(sx, sy)))),
+        )
+    bottom_png = _render_bottom_labels_png(
+        assets_dir / f"bottom_labels_{stem}.png",
+        int(width),
+        int(height),
+        book_name,
+        author_name,
+        font_name=font_name,
+    )
+    return {
+        "srt": str(srt_path),
+        "ass": str(ass_path),
+        "logo": str(logo_png) if logo_png else None,
+        "bottom_labels": str(bottom_png) if bottom_png else None,
+        "pages": len(pages),
+    }
+
+
 def _append_subtitle_burn(
     *,
     command: list[str],
@@ -1333,94 +1405,33 @@ def _create_short_audio_orange_video(
     preset: str = "medium",
     upscale_4k: bool = True,
 ) -> dict:
+    """Create only the clean orange background video; overlays are prepared separately."""
     w = TARGET_4K_WIDTH if upscale_4k else max(64, int(width))
     h = TARGET_4K_HEIGHT if upscale_4k else max(64, int(height))
     fr = max(1, int(fps))
-    lead = SHORT_AUDIO_LEAD_SECONDS
-    tail = SHORT_AUDIO_TAIL_SECONDS
-    total_duration = float(audio_duration) + lead + tail
-
+    total_duration = float(audio_duration) + SHORT_AUDIO_LEAD_SECONDS + SHORT_AUDIO_TAIL_SECONDS
+    lead_ms = int(round(SHORT_AUDIO_LEAD_SECONDS * 1000))
+    audio_filter = (
+        f"adelay={lead_ms}:all=1,apad,"
+        f"atrim=0:{total_duration:.3f},asetpts=PTS-STARTPTS"
+    )
     work_dir.mkdir(parents=True, exist_ok=True)
     destination.parent.mkdir(parents=True, exist_ok=True)
-
-    cleaned_text = _strip_trailing_period_per_line(text)
-    display_lines = [ln for ln in cleaned_text.splitlines() if ln.strip()]
-    if not display_lines:
-        display_lines = [re.sub(r"[.।]+$", "", str(text or "").strip()).strip()]
-
-    lead_ms = int(round(lead * 1000))
-    audio_filter = f"adelay={lead_ms}:all=1,apad,atrim=0:{total_duration:.3f},asetpts=PTS-STARTPTS"
-
-    scale_h = h / REF_BASE_HEIGHT
-    base_fs = int(font_size) if int(font_size) > 0 else 28
-    double_fs = max(24, int(round(base_fs * 2 * (scale_h if upscale_4k else 1.0))))
-
-    vf_parts: list[str] = []
-    has_drawtext = False
-    try:
-        chk = subprocess.run([_ffmpeg(), "-hide_banner", "-filters"], capture_output=True, encoding="utf-8", errors="replace", timeout=30)
-        has_drawtext = bool(re.search(r"\bdrawtext\b", chk.stdout + chk.stderr))
-    except Exception:
-        has_drawtext = False
-
-    if has_drawtext and display_lines:
-        line_gap = max(10, int(round(double_fs * 0.30)))
-        line_step = double_fs + line_gap
-        total_block_h = len(display_lines) * line_step - line_gap
-        start_y_expr = f"(h-{total_block_h})/2"
-        font_file = _find_font_file(font_name)
-        font_opt = f":fontfile='{_escape_filter_path(Path(font_file))}'" if font_file else ""
-        for idx, line_str in enumerate(display_lines):
-            txt_path = work_dir / f"short_{destination.stem}_{idx + 1}.txt"
-            txt_path.write_text(line_str, encoding="utf-8")
-            y_expr = f"({start_y_expr})+{idx * line_step}"
-            vf_parts.append(
-                f"drawtext=textfile='{_escape_filter_path(txt_path)}'"
-                f"{font_opt}:fontsize={double_fs}:fontcolor=white:"
-                f"borderw=2:bordercolor=black:shadowx=1:shadowy=1:shadowcolor=black@0.7:"
-                f"x=(w-text_w)/2:y={y_expr}"
-            )
-    elif display_lines:
-        srt_path = work_dir / f"short_{destination.stem}.srt"
-        write_srt(["\n".join(display_lines)], total_duration, srt_path)
-        ass_path = srt_path.with_suffix(".ass")
-        _srt_to_ass(srt_path, ass_path, w, h, font_name=font_name, font_size=double_fs, poetry=False)
-        if ffmpeg_has_subtitles():
-            vf_parts.append(f"ass=filename='{_escape_filter_path(ass_path)}'")
-
-    vf_chain = ",".join(vf_parts) if vf_parts else "null"
     temporary = destination.with_name(destination.stem + ".tmp.mp4")
-
     command = [
         _ffmpeg(), "-y", "-hide_banner", "-loglevel", "error",
         "-f", "lavfi", "-i", f"color=c=0xF28C28:s={w}x{h}:r={fr}:d={total_duration:.3f}",
         "-i", str(audio_path),
-    ]
-    fc_parts = [f"[0:v]{vf_chain},setsar=1[vbase]"]
-    final_v_lbl, _ = _append_video_overlays(
-        command=command,
-        fc_parts=fc_parts,
-        current_v_label="[vbase]",
-        width=w,
-        height=h,
-        work_dir=work_dir,
-        stem=destination.stem,
-        book_name=book_name,
-        author_name=author_name,
-        font_name=font_name,
-        project_dir=destination.parent.parent.parent,
-    )
-    fc_parts.append(f"{final_v_lbl}copy[vout]")
-    fc_parts.append(f"[1:a]{audio_filter}[aout]")
-    command.extend([
-        "-filter_complex", ";".join(fc_parts),
-        "-map", "[vout]", "-map", "[aout]",
+        "-filter_complex", f"[1:a]{audio_filter}[aout]",
+        "-map", "0:v:0", "-map", "[aout]",
         "-t", f"{total_duration:.3f}",
         "-c:v", "libx264", "-preset", preset, "-crf", "18", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
         "-movflags", "+faststart", str(temporary),
-    ])
-    completed = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace", cwd=str(work_dir))
+    ]
+    completed = subprocess.run(
+        command, capture_output=True, encoding="utf-8", errors="replace", cwd=str(work_dir)
+    )
     if completed.returncode != 0:
         raise RuntimeError(f"Could not create short-audio orange video:\n{completed.stderr[-1500:]}")
     temporary.replace(destination)
@@ -1428,8 +1439,8 @@ def _create_short_audio_orange_video(
     return {
         "path": str(destination),
         "duration": final["duration"],
-        "burned": bool(display_lines),
-        "pages": 1 if display_lines else 0,
+        "burned": False,
+        "pages": 0,
         "srt": None,
         "warnings": [],
     }
@@ -1491,8 +1502,7 @@ def finalize_section_video(
     if burn and str(text or "").strip():
         chars, lines_l = layout_for(out_w, out_h, font_size)
         pages = paginate_text(text, chars, lines_l, preserve_lines=is_poetry)
-        burn_srt_name = f"burn_{destination.stem[-12:]}.srt".replace(" ", "_")
-        srt_file = work / re.sub(r"[^A-Za-z0-9._-]", "_", burn_srt_name)
+        srt_file = work / f"{destination.stem}.srt"
         write_srt(pages, duration, srt_file)
         ass_file = srt_file.with_suffix(".ass")
         _srt_to_ass(
