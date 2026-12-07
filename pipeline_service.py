@@ -2274,6 +2274,16 @@ def run_video_stage(
             audio_sec = float(probe_media(audio)["duration"] or 0.0) if (audio and Path(str(audio)).is_file()) else 0.0
             is_short_audio = bool(audio and Path(str(audio)).is_file() and audio_sec > 0.0 and audio_sec < SHORT_AUDIO_MAX_SECONDS)
 
+            save("running", {
+                "current_section": index,
+                "current_action": "generating",
+            })
+            update_stage(
+                directory, "video", "running",
+                done=len(completed), total=total, engine=engine,
+                message=f"Generating section video {index}/{total}: {destination.name}",
+                current_section=index,
+            )
             try:
                 if destination.is_file():
                     previous_dir.mkdir(parents=True, exist_ok=True)
