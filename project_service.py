@@ -133,6 +133,18 @@ def delete_project(project_name: Any) -> int:
     return removed
 
 
+def _latest_audio_checkpoint(directory: Path) -> dict:
+    """Read the newest engine-specific or legacy audio checkpoint for this project."""
+    candidates = [
+        path for path in directory.glob("generation_checkpoint*.json")
+        if path.is_file()
+    ]
+    if not candidates:
+        return {}
+    newest = max(candidates, key=lambda path: path.stat().st_mtime)
+    return _read_json(newest)
+
+
 def find_latest_project_directory(project_name: Any) -> Path:
     requested = str(project_name or "").strip().casefold()
     if not requested:
@@ -144,7 +156,7 @@ def find_latest_project_directory(project_name: Any) -> Path:
             continue
         directory = metadata_file.parent
         state = _read_json(directory / "project_state.json")
-        audio = _read_json(directory / "generation_checkpoint.json")
+        audio = _latest_audio_checkpoint(directory)
         video = _read_json(directory / "video" / "video_checkpoint.json")
         # Prefer a directory containing real project work over a newly-created
         # metadata-only directory, even if the latter project.json is newer.
@@ -264,7 +276,7 @@ def load_project_state(project_name: Any) -> dict:
     # A project may span an old book-name folder and the newer project-name
     # folder. Merge these particular UI values by modification time.
     state.update(_latest_video_ui_values(project_name))
-    audio_checkpoint = _read_json(directory / "generation_checkpoint.json")
+    audio_checkpoint = _latest_audio_checkpoint(directory)
     video_checkpoint = _read_json(directory / "video" / "video_checkpoint.json")
     saved_video_settings = video_checkpoint.get("settings") or {}
     if isinstance(saved_video_settings, dict):
@@ -336,16 +348,36 @@ def load_project_state(project_name: Any) -> dict:
     state["output_directory"] = str(directory)
     state["audio_progress"] = 100.0 * audio_completed / max(1, audio_total)
     state["video_progress"] = 100.0 * video_completed / max(1, video_total)
+    audio_state = str(audio_checkpoint.get("status") or "not started").lower()
+    audio_recovery = (
+        f"\nThe previous run was interrupted while section {audio_checkpoint.get('current_section', '?')} "
+        "was being generated. Completed WAV sections are checkpointed; use Generate / Resume Audio to continue."
+        if audio_state == "running" else ""
+    )
     state["audio_status"] = (
-        f"Saved audio status: {audio_checkpoint.get('status', 'not started')}\n"
+        f"Saved audio status: {audio_state}\n"
         f"Completed sections: {audio_completed}/{audio_total}\n"
-        f"Output: {directory}"
+        f"Output: {directory}{audio_recovery}"
+    )
+    video_state = str(video_checkpoint.get("status") or "not started").lower()
+    video_recovery = (
+        f"\nThe previous run stopped while processing section {video_checkpoint.get('current_section', '?')}. "
+        "Saved original section videos are retained; use Generate / Resume Video to continue."
+        if video_state == "running" else ""
     )
     state["video_status"] = (
-        f"Saved video status: {video_checkpoint.get('status', 'not started')}\n"
-        f"Completed sections: {video_completed}/{video_total}\n"
-        f"Output: {directory / 'video'}"
+        f"Saved video status: {video_state}\n"
+        f"Completed section videos: {video_completed}/{video_total}\n"
+        f"Output: {directory / 'video'}{video_recovery}"
     )
+    pipeline_data = _read_json(directory / "pipeline_status.json")
+    correction_stage = (pipeline_data.get("stages") or {}).get("correct") or {}
+    if str(correction_stage.get("status") or "").lower() == "running":
+        state["ollama_status"] = (
+            f"Previous Ollama correction was interrupted. Saved chunks: "
+            f"{correction_stage.get('done', 0)}/{correction_stage.get('total', '?')}. "
+            "The correction cache is retained; click Correct Text with Ollama to resume."
+        )
     state["wav_file"] = str(directory / "audiobook_complete.wav") if (directory / "audiobook_complete.wav").is_file() else None
     state["mp3_file"] = str(directory / "audiobook_complete.mp3") if (directory / "audiobook_complete.mp3").is_file() else None
     final_video = video_checkpoint.get("final_video")
