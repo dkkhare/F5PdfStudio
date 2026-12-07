@@ -1368,6 +1368,11 @@ def _video_outputs(result):
             str(path) for path in subtitle_files
             if path and Path(str(path)).is_file()
         )
+    asset_files = result.get("asset_files") or []
+    downloads.extend(
+        str(path) for path in asset_files
+        if path and Path(str(path)).is_file()
+    )
     else:
         subtitle_file = result.get("subtitle_file")
         if subtitle_file and Path(str(subtitle_file)).is_file():
@@ -1698,6 +1703,10 @@ def start_video_generation(
             )
             final_video = result.get("final_video")
             final_clips = list(result.get("final_clips") or []) or list(result.get("section_videos") or [])
+            review_assets = [
+                str(path) for path in (result.get("asset_files") or [])
+                if path and Path(str(path)).is_file()
+            ]
             if result.get("final_clips"):
                 last_status += "\n\nCombined clips (sections are never cut):\n" + "\n".join(
                     f"  {Path(clip).name}" for clip in result["final_clips"]
@@ -1710,7 +1719,7 @@ def start_video_generation(
             yield (
                 last_status,
                 final_video or (final_clips[-1] if final_clips else None),
-                final_clips or None,
+                (final_clips + review_assets) or None,
                 result.get("subtitle_files") or result.get("subtitle_file"),
                 100,
             )
@@ -2456,7 +2465,7 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
             video_progress_bar = gr.Slider(0, 100, value=0, step=0.1, label="SadTalker progress (%)", interactive=False)
             final_video_preview = gr.Video(label="Original / processed video preview")
             with gr.Row():
-                final_video_download = gr.File(label="Download original / processed videos", file_count="multiple")
+                final_video_download = gr.File(label="Download original videos / review assets", file_count="multiple")
                 subtitle_download = gr.File(label="Download section SRT files", file_count="multiple")
 
         with gr.Group(visible=False) as wan_video_group:
