@@ -54,7 +54,7 @@ STAGES = [
     ("sections", "3. Divide into sections"),
     ("audio", "4. Audio"),
     ("video", "5. Video (section clips)"),
-    ("combine", "6. Combine clips"),
+    ("combine", "6. Burn and Combine"),
 ]
 STAGE_STATES = ("not started", "running", "paused", "stopped", "completed", "failed")
 
