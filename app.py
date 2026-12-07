@@ -1526,14 +1526,14 @@ def _live_video_job(label, runner, finalize):
         if total is not None:
             timing_state["last_total"] = int(total)
         section_match = re.search(
-            r"(?:generating|processing|rendering)\\s+(?:section\\s+video|video\\s+section|section)\\s+(\\d+)\\s*/\\s*(\\d+)",
+            r"(?:generating|processing|rendering)\s+(?:section\s+video|video\s+section|section)\s+(\d+)\s*/\s*(\d+)",
             str(message or ""), re.I,
         )
         if section_match:
             timing_state["active_section"] = (
                 f"{section_match.group(1)}/{section_match.group(2)}"
             )
-        elif re.search(r"(?:saved|completed)\\s+(?:original\\s+)?(?:video\\s+)?section", str(message or ""), re.I):
+        elif re.search(r"(?:saved|completed)\s+(?:original\s+)?(?:video\s+)?section", str(message or ""), re.I):
             timing_state["active_section"] = "Preparing next section"
         events.put(("progress", str(message), done, total))
 
