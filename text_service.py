@@ -23,6 +23,9 @@ def clean_text(text: str):
     text = text.replace("\u2060", "")  # word joiner
     text = text.replace("\u00ad", "")  # soft hyphen
 
+    # Remove the malformed comma-period ending left by older Text Editor versions.
+    text = re.sub(r",[ \t]*\.$", ",", text, flags=re.MULTILINE)
+
     # Clean horizontal whitespace only; never join separate text lines.
     text = re.sub(r"[\t\f\v ]+", " ", text)
     text = re.sub(r" *\n *", "\n", text)
