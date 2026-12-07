@@ -447,19 +447,46 @@ def ffmpeg_has_subtitles() -> bool:
 
 
 def _wrap_words(text: str, max_chars: int) -> list[str]:
-    words = text.split()
-    lines: list[str] = []
-    current = ""
-    for word in words:
-        candidate = f"{current} {word}".strip()
-        if current and len(candidate) > max_chars:
-            lines.append(current)
-            current = word
-        else:
-            current = candidate
-    if current:
-        lines.append(current)
-    return lines
+    """Wrap at word boundaries while balancing line lengths and avoiding orphan words.
+
+    The dynamic-programming layout keeps every line within max_chars, preserves
+    word order, and strongly discourages a one-word line when a balanced
+    alternative exists. A single overlong word is kept intact rather than split.
+    """
+    words = str(text or "").split()
+    if not words:
+        return []
+    limit = max(1, int(max_chars))
+    count = len(words)
+    # best[i] = (cost, chosen next word index) for the optimal suffix.
+    best: list[tuple[float, int]] = [(float("inf"), count)] * (count + 1)
+    best[count] = (0.0, count)
+    for start in range(count - 1, -1, -1):
+        line = ""
+        for end in range(start, count):
+            candidate = f"{line} {words[end]}".strip()
+            if line and len(candidate) > limit:
+                break
+            line = candidate
+            overflow = max(0, len(line) - limit)
+            # Prefer reasonably full lines, but avoid leaving a single word alone.
+            raggedness = (limit - min(len(line), limit)) ** 2
+            orphan_penalty = 180.0 if end == start and count > 1 else 0.0
+            overflow_penalty = 10000.0 * overflow * overflow
+            is_last = end == count - 1
+            line_cost = (raggedness * (0.20 if is_last else 1.0)) + orphan_penalty + overflow_penalty
+            total_cost = line_cost + best[end + 1][0]
+            if total_cost < best[start][0]:
+                best[start] = (total_cost, end + 1)
+    result: list[str] = []
+    index = 0
+    while index < count:
+        next_index = best[index][1]
+        if next_index <= index:
+            next_index = index + 1
+        result.append(" ".join(words[index:next_index]))
+        index = next_index
+    return result
 
 
 def _wrap_poetry_phrase(
@@ -543,16 +570,11 @@ def _poetry_source_lines(
         for phrase in phrases:
             if not re.search(r"[,\.!?।॥…]$", phrase):
                 phrase += "."
-            visual_lines = _wrap_poetry_phrase(
-                phrase,
-                wrap_width,
-                font_name=font_name,
-                font_size=font_size,
-                width=width,
-                height=height,
-            )
-            for visual_line in visual_lines:
-                display_lines.extend(_wrap_words(visual_line, 16))
+            # Apply one consistent 16-character word-aware layout to the complete
+            # spoken phrase. Pre-wrapping by pixel width here split phrases into
+            # fragments before the character-limit wrapper could balance them,
+            # creating avoidable one-word subtitle lines.
+            display_lines.extend(_wrap_words(phrase, 16))
     return display_lines
 
 
