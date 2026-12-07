@@ -1303,14 +1303,18 @@ def _append_video_overlays(
         project_dir=project_dir,
         fallback_path=assets_fallback,
     )
-    if logo_file and logo_file.is_file():
+    clean_logo_path = work_dir / f"logo_clean_{stem}.png"
+    clean_logo = clean_logo_path if clean_logo_path.is_file() else None
+    if clean_logo is None and logo_file and logo_file.is_file():
         logo_px = max(24, int(round(LOGO_SIZE_PX * s_min)))
-        top_y = max(12, int(round(LOGO_TOP_MARGIN * sy)))
         clean_logo = _prepare_transparent_logo(
             logo_file,
-            work_dir / f"logo_clean_{stem}.png",
+            clean_logo_path,
             target_px=logo_px,
         )
+    if clean_logo and clean_logo.is_file():
+        logo_px = max(24, int(round(LOGO_SIZE_PX * s_min)))
+        top_y = max(12, int(round(LOGO_TOP_MARGIN * sy)))
         idx = _next_input_index()
         command.extend(["-loop", "1", "-i", str(clean_logo)])
         fc_parts.append(
@@ -1321,8 +1325,9 @@ def _append_video_overlays(
         current_v_label = out_lbl
         used_complex = True
 
-    bottom_labels_png = _render_bottom_labels_png(
-        work_dir / f"bottom_labels_{stem}.png",
+    bottom_path = work_dir / f"bottom_labels_{stem}.png"
+    bottom_labels_png = bottom_path if bottom_path.is_file() else _render_bottom_labels_png(
+        bottom_path,
         w,
         h,
         book_name,
