@@ -2409,6 +2409,22 @@ def burn_and_combine_existing_videos(
     )
     if not raw_files:
         raise RuntimeError(f"No original section videos were found in {section_dir}.")
+    checkpoint_sections = checkpoint.get("sections") or {}
+    for source in raw_files:
+        match_index = re.search(r"_(\d+)\.mp4$", source.name)
+        section_index = int(match_index.group(1))
+        saved_entry = checkpoint_sections.get(str(section_index)) or {}
+        saved_path = Path(str(saved_entry.get("path") or ""))
+        if (
+            not saved_entry
+            or bool(saved_entry.get("burned", True))
+            or not saved_path.is_file()
+            or saved_path.resolve() != source.resolve()
+        ):
+            raise RuntimeError(
+                f"{source.name} is not confirmed as a clean original from the updated workflow. "
+                "Run Generate / Resume Video to replace legacy or incomplete section files before burning."
+            )
 
     resolution = str(state.get("output_resolution") or settings.get("output_resolution") or "3840x2160")
     match = re.match(r"\s*(\d+)\s*[xX*]\s*(\d+)", resolution)
