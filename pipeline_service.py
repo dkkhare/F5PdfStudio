@@ -2352,6 +2352,13 @@ def run_video_stage(
             subtitle_files.append(str(srt_path))
     subtitle_files = list(dict.fromkeys(subtitle_files))
     subtitle_file = subtitle_files[0] if subtitle_files else None
+    asset_files: list[str] = []
+    for entry in completed.values():
+        for asset_key in ("ass", "logo", "bottom_labels"):
+            asset_path = (entry.get("assets") or {}).get(asset_key)
+            if asset_path and Path(str(asset_path)).is_file():
+                asset_files.append(str(asset_path))
+    asset_files = list(dict.fromkeys(asset_files))
 
     ordered = [completed[i] for i in sorted(completed)]
     final_clips: list[dict] = []
@@ -2367,6 +2374,7 @@ def run_video_stage(
     save("stopped" if stopped else "completed", {
         "final_clips": final_clips, "final_video": None,
         "subtitle_file": subtitle_file, "subtitle_files": subtitle_files,
+        "asset_files": asset_files,
     })
     return {
         "status": "stopped" if stopped else "completed",
@@ -2377,6 +2385,7 @@ def run_video_stage(
         "final_video": final_clips[0]["path"] if final_clips else None,
         "subtitle_file": subtitle_file,
         "subtitle_files": subtitle_files,
+        "asset_files": asset_files,
         "checkpoint_file": str(checkpoint_file),
         "output_directory": str(video_dir),
         "warnings": warnings,
