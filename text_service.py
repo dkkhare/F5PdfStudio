@@ -95,10 +95,6 @@ def split_for_tts(
 
     text = clean_text(text)
 
-    # A line containing only asterisks is a visual separator, not spoken text.
-    # Convert it to a blank line before chapter/section splitting for every book type.
-    text = re.sub(r"(?m)^[ \t]*\*+[ \t]*$", "", text)
-
     if not text:
         return []
 
@@ -111,8 +107,14 @@ def split_for_tts(
 
         def flush_verse_buffer() -> None:
             while verse_buffer:
-                sections.append("\n".join(verse_buffer[:4]))
+                group = verse_buffer[:4]
                 del verse_buffer[:4]
+                # Asterisk-only source lines occupy their original verse slot,
+                # but are omitted from spoken text. Never pull lines forward
+                # from the next group to fill the resulting gap.
+                spoken_lines = [line for line in group if line]
+                if spoken_lines:
+                    sections.append("\n".join(spoken_lines))
 
         heading_pattern = re.compile(r"^#{1,5}\s+\S")
 
@@ -128,6 +130,12 @@ def split_for_tts(
         first_content_line = True
         for raw_line in text.splitlines():
             line = raw_line.strip()
+            if re.fullmatch(r"\*+", line):
+                # Preserve this blank slot in the four-line grouping.
+                verse_buffer.append("")
+                if len(verse_buffer) == 4:
+                    flush_verse_buffer()
+                continue
             if not line:
                 continue
 
