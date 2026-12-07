@@ -536,11 +536,11 @@ def _poetry_source_lines(
         cleaned = re.sub(r",\.$", ",", cleaned)
         phrases = [
             phrase.strip()
-            for phrase in re.split(r"(?<=[,;:.!?।॥…])\s+", cleaned)
+            for phrase in re.split(r"(?<=[,.!?।॥…])\s+", cleaned)
             if phrase.strip()
         ]
         for phrase in phrases:
-            if not re.search(r"[,;:.!?।॥…]$", phrase):
+            if not re.search(r"[,\.!?।॥…]$", phrase):
                 phrase += "."
             display_lines.extend(
                 _wrap_poetry_phrase(
