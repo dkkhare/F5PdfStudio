@@ -9,6 +9,7 @@ import re
 import shutil
 import threading
 import time
+import tempfile
 import uuid
 import wave
 from datetime import datetime, timedelta
@@ -177,6 +178,40 @@ def _wav_seconds(path):
             return wav.getnframes() / max(1, wav.getframerate())
     except Exception:
         return 0.0
+
+
+def export_corrected_text_to_word(corrected_text, book_title):
+    """Export Text Editor content to DOCX with a centered bold book title on every page."""
+    text = str(corrected_text or "")
+    if not text.strip():
+        raise gr.Error("There is no corrected text to export.")
+    try:
+        from docx import Document
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
+        from docx.shared import Inches, Pt
+        document = Document()
+        section = document.sections[0]
+        section.top_margin = Inches(0.85)
+        section.header_distance = Inches(0.35)
+        header = section.header
+        paragraph = header.paragraphs[0]
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        run = paragraph.add_run(str(book_title or ""))
+        run.bold = True
+        run.font.size = Pt(12)
+        for line in text.replace("\\r\\n", "\\n").replace("\\r", "\\n").split("\\n"):
+            paragraph = document.add_paragraph()
+            paragraph.paragraph_format.space_after = Pt(0)
+            paragraph.add_run(line)
+        temporary = tempfile.NamedTemporaryFile(prefix="F5PdfStudio_corrected_", suffix=".docx", delete=False)
+        output_path = temporary.name
+        temporary.close()
+        document.save(output_path)
+        return output_path, f"Word document created with the book title centered in the header on every page."
+    except gr.Error:
+        raise
+    except Exception as exc:
+        raise gr.Error(f"Could not create the Word document: {exc}") from exc
 
 
 def prepare_project(project_name, book_name, part_number, author_name):
@@ -2348,6 +2383,9 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
             max_characters = gr.Slider(300, 2000, value=1200, step=100, label="Target characters per section", scale=1)
         extracted_text = gr.Textbox(label="Extracted / corrected text", lines=25)
         with gr.Row():
+            download_corrected_word_button = gr.Button("Download corrected text as Word", variant="primary")
+            corrected_word_download = gr.File(label="Corrected Word document", interactive=False)
+        with gr.Row():
             clean_button = gr.Button("Clean text")
             detect_button = gr.Button("Detect chapters and TTS sections")
         with gr.Row():
@@ -2682,6 +2720,11 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
     # -------------------- events --------------------
     extract_event = extract_button.click(fn=extract_uploaded_document, inputs=[document_file, selection_range, ocr_language, ocr_dpi, word_image_ocr], outputs=[extracted_text, extraction_status], concurrency_limit=1, concurrency_id="document_processing")
     clean_event = clean_button.click(fn=prepare_clean_text, inputs=extracted_text, outputs=[extracted_text, text_status])
+    download_corrected_word_button.click(
+        fn=export_corrected_text_to_word,
+        inputs=[extracted_text, book_name],
+        outputs=[corrected_word_download, text_status],
+    )
     detect_event = detect_button.click(fn=analyse_chapters, inputs=[extracted_text, max_characters, book_type], outputs=[section_preview, text_status])
     check_ollama_button.click(fn=check_ollama_from_ui, inputs=[], outputs=ollama_status)
     gemini_correct_event = gemini_correct_button.click(fn=gemini_correct_text_ui, inputs=[extracted_text, gemini_correction_model, correction_language, book_type, gemini_correction_chunk_size, gemini_correction_api_key], outputs=[extracted_text, gemini_correction_status], concurrency_limit=1, concurrency_id="gemini_processing")
