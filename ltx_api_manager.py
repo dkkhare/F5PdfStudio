@@ -734,9 +734,7 @@ def generate_ltx_api_video(
             ]
             if image_file is not None:
                 request_summary.append(f"  image: {image_file.name} ({image_file.stat().st_size} bytes)")
-            if video_file is not None:
-                request_summary.append(f"  reference_video: {video_file.name} ({video_file.stat().st_size} bytes)")
-            on_status("\\n".join(request_summary))
+            on_status("\n".join(request_summary))
         with ExitStack() as stack:
             files: dict[str, tuple[str, Any, str]] = {
                 "audio": (audio_file.name, stack.enter_context(audio_file.open("rb")), "application/octet-stream")
@@ -753,8 +751,8 @@ def generate_ltx_api_video(
         response_preview = response.text[:4000]
         if on_status:
             on_status(
-                "========== LTX API RESPONSE: POST /generate ==========\\n"
-                f"HTTP {response.status_code}\\n{response_preview}"
+                "========== LTX API RESPONSE: POST /generate ==========\n"
+                f"HTTP {response.status_code}\n{response_preview}"
             )
         if not response.ok:
             raise RuntimeError(
@@ -780,8 +778,8 @@ def generate_ltx_api_video(
             )
             if on_status:
                 on_status(
-                    f"========== LTX API RESPONSE: GET /jobs/{job_id} ==========\\n"
-                    f"HTTP {status_response.status_code}\\n{status_response.text[:3000]}"
+                    f"========== LTX API RESPONSE: GET /jobs/{job_id} ==========\n"
+                    f"HTTP {status_response.status_code}\n{status_response.text[:3000]}"
                 )
             status_response.raise_for_status()
             status_payload = status_response.json()
@@ -801,7 +799,7 @@ def generate_ltx_api_video(
                 result_url = f"{base}/jobs/{job_id}/result"
                 if on_status:
                     on_status(
-                        "========== LTX API REQUEST: VIDEO RESULT ==========\\n"
+                        "========== LTX API REQUEST: VIDEO RESULT ==========\n"
                         f"GET {result_url}?download=true"
                     )
                 result_response = requests.get(
@@ -812,9 +810,9 @@ def generate_ltx_api_video(
                 )
                 if on_status:
                     on_status(
-                        "========== LTX API RESPONSE: VIDEO RESULT ==========\\n"
-                        f"HTTP {result_response.status_code}\\n"
-                        f"Content-Type: {result_response.headers.get('Content-Type', 'unknown')}\\n"
+                        "========== LTX API RESPONSE: VIDEO RESULT ==========\n"
+                        f"HTTP {result_response.status_code}\n"
+                        f"Content-Type: {result_response.headers.get('Content-Type', 'unknown')}\n"
                         f"Downloaded bytes: {len(result_response.content)}"
                     )
                 result_response.raise_for_status()
