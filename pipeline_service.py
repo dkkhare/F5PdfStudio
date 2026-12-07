@@ -2437,6 +2437,13 @@ def burn_and_combine_existing_videos(
                 f"Section video {source.name} has no matching reviewed TTS section in sections.json."
             )
         destination = processed_dir / source.name
+        reviewed_srt = assets_dir / f"{source.stem}.srt"
+        reviewed_ass = assets_dir / f"{source.stem}.ass"
+        if not reviewed_srt.is_file() or not reviewed_ass.is_file():
+            raise RuntimeError(
+                f"Review assets are missing for {source.name}. Run Generate / Resume Video "
+                "to prepare its SRT and ASS before clicking Burn and Combine."
+            )
         audio_path = find_audio_section(directory, section_index)
         result = finalize_section_video(
             source,
@@ -2457,8 +2464,8 @@ def burn_and_combine_existing_videos(
             work_dir=assets_dir,
             upscale_4k=upscale_4k,
             freeze_after_audio=True,
-            prepared_srt_path=assets_dir / f"{source.stem}.srt",
-            prepared_ass_path=assets_dir / f"{source.stem}.ass",
+            prepared_srt_path=reviewed_srt,
+            prepared_ass_path=reviewed_ass,
         )
         processed_files.append(destination)
         durations.append(float(result["duration"]))
