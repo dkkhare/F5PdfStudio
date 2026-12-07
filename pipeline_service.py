@@ -482,7 +482,8 @@ def _poetry_source_lines(text: str, max_chars: int = 36) -> list[str]:
         if line.strip()
     ]
     display_lines: list[str] = []
-    wrap_width = max(28, int(max_chars or 36))
+    # Keep the requested four-line subtitle layout; the font style and size are unchanged.
+    wrap_width = 26
     for raw in raw_lines:
         cleaned = re.sub(r"\s+([,.;:!?।॥…])", r"\1", raw).strip()
         cleaned = re.sub(r",\.$", ",", cleaned)
@@ -2283,7 +2284,13 @@ def burn_and_combine_existing_videos(
     upscale_4k = bool(settings.get("upscale_4k", True))
     font_name = str(state.get("subtitle_font") or settings.get("font") or "Nirmala UI")
     font_size = int(state.get("subtitle_font_size") or settings.get("font_size") or 70)
-    poetry = str(state.get("book_type") or settings.get("book_type") or "").strip().casefold() == "poetry"
+    book_type = str(
+        state.get("book_type")
+        or settings.get("book_type")
+        or ("Poetry" if settings.get("poetry_mode") else "")
+    ).strip()
+    poetry = book_type.casefold() == "poetry"
+    burn_subtitles = bool(state.get("burn_subtitles", settings.get("burn", True)) or poetry)
     mux_audio = bool(settings.get("mux_audio", False))
 
     update_stage(directory, "combine", "running", done=0, total=len(raw_files),
@@ -2305,7 +2312,7 @@ def burn_and_combine_existing_videos(
             str(sections[section_index - 1]),
             audio_path=audio_path,
             mux_audio=mux_audio,
-            burn=True,
+            burn=burn_subtitles,
             width=width,
             height=height,
             fps=int(settings.get("fps") or DEFAULT_VIDEO_FPS),
