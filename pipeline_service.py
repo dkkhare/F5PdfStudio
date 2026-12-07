@@ -475,11 +475,11 @@ def _wrap_poetry_phrase(
     try:
         from PIL import Image, ImageDraw
         scale = min(max(64, int(width)) / REF_BASE_WIDTH, max(64, int(height)) / REF_BASE_HEIGHT)
-        rendered_font_size = max(18, int(round(float(font_size) * (scale if max(width, height) >= 2000 else 1.0)))
+        rendered_font_size = max(18, int(round(float(font_size) * (scale if max(width, height) >= 2000 else 1.0))))
         font = _load_pil_font(font_name, rendered_font_size)
         draw = ImageDraw.Draw(Image.new("RGB", (1, 1)))
         margin_l = max(24, int(round(58.0 * (width / REF_BASE_WIDTH))))
-        margin_r = max(48, int(round((width * 0.50) + (58.0 * (width / REF_BASE_WIDTH))))
+        margin_r = max(48, int(round((width * 0.50) + (58.0 * (width / REF_BASE_WIDTH)))))
         available_width = max(100, int(width) - margin_l - margin_r)
         words = str(phrase or "").split()
         lines: list[str] = []
