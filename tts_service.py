@@ -1056,7 +1056,20 @@ def generate_audiobook(
                 _pipeline.update_stage(destination, "audio", "paused", done=len(completed), total=total, engine=provider_engine,
                                        message=f"Paused after section {max(completed) if completed else 0}/{total}. Press Resume.")
             _check_controls(progress_callback)
-            _pipeline.update_stage(destination, "audio", "running", done=len(completed), total=total, engine=provider_engine)
+            checkpoint_state.update({
+                "status": "running",
+                "current_section": ordinal,
+                "current_section_title": str(section.get("title") or ""),
+                "completed_sections": sorted(completed),
+                "created_or_updated": time.strftime("%Y-%m-%d %H:%M:%S"),
+            })
+            _save_checkpoint(checkpoint, checkpoint_state)
+            _pipeline.update_stage(
+                destination, "audio", "running",
+                done=len(completed), total=total, engine=provider_engine,
+                message=f"Generating audio section {ordinal}/{total}: {section.get('title') or ''}",
+                current_section=ordinal,
+            )
             _notify(
                 progress_callback,
                 f"Generating section {ordinal}/{total}: {section['title']}",
@@ -1129,6 +1142,8 @@ def generate_audiobook(
                 "status": "running",
                 "completed_sections": sorted(completed),
                 "last_completed_section": ordinal,
+                "current_section": None,
+                "current_section_title": "",
                 "created_or_updated": time.strftime("%Y-%m-%d %H:%M:%S"),
             })
             _save_checkpoint(checkpoint, checkpoint_state)
