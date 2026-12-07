@@ -625,9 +625,10 @@ def generate_talking_head_project(
     progress_callback: Optional[Callable[..., Any]] = None,
     max_clip_minutes: float = 10.0,
 ) -> dict[str, Any]:
-    """Generate resumable talking-head section videos with the section text burned on
-    each one, then combine them into clips of at most ``max_clip_minutes`` minutes
-    (a section is never cut)."""
+    """Generate resumable clean original talking-head section videos and prepare reviewable assets.
+
+    Burning and combining are deliberately deferred until the user clicks Burn and Combine.
+    """
     clear_video_control_flags()
     poetry_mode = str(book_type or "Others").strip().casefold() == "poetry"
     section_texts = []
@@ -733,8 +734,8 @@ def generate_talking_head_project(
         "message": (
             "Video generation stopped after the current section; the checkpoint is saved."
             if stopped
-            else f"Talking-head videos completed: {result['completed_sections']} section videos combined into "
-                 f"{len(clips)} clip(s) of at most {float(max_clip_minutes):g} minutes."
+            else f"Talking-head generation completed: {result['completed_sections']} original section videos saved. "
+                 "SRT, ASS, logo and bottom-label assets are ready for review. Click Burn and Combine when ready."
                  + ("".join(f" {w}" for w in result["warnings"][:1]))
         ),
         "completed_sections": result["completed_sections"],
@@ -743,7 +744,8 @@ def generate_talking_head_project(
         "checkpoint_file": result["checkpoint_file"],
         "section_videos": result["section_videos"],
         "subtitle_file": result["subtitle_file"],
-        "subtitles_burned": bool(burn_subtitles and not result["warnings"]),
+        "subtitle_files": result.get("subtitle_files") or [],
+        "subtitles_burned": False,
         "final_video": result["final_video"],
         "final_clips": [c["path"] for c in clips],
     }
