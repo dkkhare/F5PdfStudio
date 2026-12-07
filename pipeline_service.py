@@ -476,7 +476,7 @@ def _wrap_poetry_phrase(
         from PIL import Image, ImageDraw
         scale = min(max(64, int(width)) / REF_BASE_WIDTH, max(64, int(height)) / REF_BASE_HEIGHT)
         # Use a stable 70pt reference for line wrapping; the actual ASS font size is not changed.
-        rendered_font_size = max(18, int(round(max(70.0, float(font_size)) * scale))))
+        rendered_font_size = max(18, int(round(max(70.0, float(font_size)) * scale)))
         font = _load_pil_font(font_name, rendered_font_size)
         draw = ImageDraw.Draw(Image.new("RGB", (1, 1)))
         margin_l = max(24, int(round(58.0 * (width / REF_BASE_WIDTH))))
