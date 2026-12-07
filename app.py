@@ -2405,9 +2405,10 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
     with gr.Tab("Video Production"):
         gr.Markdown(
             "## Select a video engine. Only the settings of the selected engine are shown.\n"
-            "For every section the section **audio** is sent to the video tool, the section **text** is burned on the "
-            "whole video, and the clip is saved as `<book>_<part>_<nnn>.mp4` in the project's `video/sections` folder. "
-            "When all sections are finished they are combined into clips of at most the length below; a section is never cut."
+            "For every section the section **audio** is sent to the video tool and the generated original MP4 is saved unchanged "
+            "in the project's `video/sections` folder. SRT, ASS, logo and bottom-label PNG assets are prepared separately for review. "
+            "After reviewing them, click **Burn and Combine** to process every original video and combine the processed clips "
+            "within the maximum duration below; a section is never cut."
         )
         video_engine = gr.Dropdown(choices=[("SadTalker — local", "sadtalker"), ("Wan2.2 — Colab", "wan2.2"), ("LTX-2.5 — Colab", "ltx2.5"), ("LTX-2.3 / LTX-2.5 Pose — LTX API worker pool", "ltx2.3")], value="sadtalker", label="Video engine")
         ltx_workers_timer = gr.Timer(30) if hasattr(gr, "Timer") else None
@@ -2415,7 +2416,7 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
         poet_image_state = gr.State(value=None)
         poet_image.change(fn=_persist_uploaded_image, inputs=poet_image, outputs=poet_image_state)
         with gr.Row():
-            burn_subtitles = gr.Checkbox(value=True, label="Burn the section text on every video")
+            burn_subtitles = gr.Checkbox(value=True, label="Include subtitles when Burn and Combine runs")
             output_resolution = gr.Dropdown(choices=["1280x720", "1920x1080","3840X2160"], value="3840X2160", label="Output resolution")
             subtitle_font = gr.Textbox(value="Nirmala UI", label="Text font")
             subtitle_font_size = gr.Slider(18, 100, value=70, step=1, label="Text size")
