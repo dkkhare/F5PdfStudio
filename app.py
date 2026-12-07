@@ -214,6 +214,11 @@ def export_corrected_text_to_word(corrected_text, book_title):
         raise gr.Error(f"Could not create the Word document: {exc}") from exc
 
 
+def update_current_book_indicators(book_title):
+    title = str(book_title or "").strip() or "No project selected"
+    return [f"**Current book:** {title}" for _ in range(7)]
+
+
 def prepare_project(project_name, book_name, part_number, author_name):
     try:
         return open_or_create_project(project_name, book_name, part_number, author_name)
@@ -2335,6 +2340,7 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
 """)
 
     with gr.Tab("Overview / Projects"):
+        current_book_indicator_1 = gr.Markdown("**Current book:** Not selected", elem_classes=["current-book-indicator"])
         gr.Markdown("### Project workspace\nOpen an existing book project or create a new one. Your saved sections, audio checkpoints and video outputs remain in their existing project folders.")
         with gr.Row():
             existing_project = gr.Dropdown(choices=[NEW_PROJECT_CHOICE, *list_existing_projects()], value=NEW_PROJECT_CHOICE, label="Existing project / New project")
@@ -2362,6 +2368,7 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
         pipeline_timer = gr.Timer(5) if hasattr(gr, "Timer") else None
 
     with gr.Tab("Document & OCR"):
+        current_book_indicator_2 = gr.Markdown("**Current book:** Not selected", elem_classes=["current-book-indicator"])
         with gr.Row():
             document_file = gr.File(label="Upload PDF or Word document", file_types=[".pdf", ".docx", ".doc"], type="filepath")
             with gr.Column():
@@ -2378,6 +2385,7 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
         extraction_status = gr.Textbox(label="Extraction status", value="Upload a document to begin.", lines=8, interactive=False, elem_classes=["status-output"])
 
     with gr.Tab("Text Editor"):
+        current_book_indicator_3 = gr.Markdown("**Current book:** Not selected", elem_classes=["current-book-indicator"])
         with gr.Row():
             correction_engine = gr.Dropdown(choices=[("Ollama — local", "ollama"), ("Gemini API — cloud", "gemini")], value="ollama", label="Text correction engine", scale=1)
             max_characters = gr.Slider(300, 2000, value=1200, step=100, label="Target characters per section", scale=1)
@@ -2417,6 +2425,7 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
         section_preview = gr.Textbox(label="Chapter and section preview", lines=20, interactive=False)
 
     with gr.Tab("Audio Production"):
+        current_book_indicator_4 = gr.Markdown("**Current book:** Not selected", elem_classes=["current-book-indicator"])
         gr.Markdown("## All audio engines are in this tab. Select one option for generation.")
         with gr.Row():
             tts_engine = gr.Dropdown(choices=[
@@ -2495,6 +2504,7 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
             mp3_download = gr.File(label="Download complete MP3")
 
     with gr.Tab("Video Production"):
+        current_book_indicator_5 = gr.Markdown("**Current book:** Not selected", elem_classes=["current-book-indicator"])
         gr.Markdown(
             "## Select a video engine. Only the settings of the selected engine are shown.\n"
             "For every section the section **audio** is sent to the video tool and the generated original MP4 is saved unchanged "
@@ -2675,6 +2685,7 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
             ltx23_download = gr.File(label="Download combined clips / section videos", file_count="multiple")
 
     with gr.Tab("Cloud AI"):
+        current_book_indicator_6 = gr.Markdown("**Current book:** Not selected", elem_classes=["current-book-indicator"])
         gr.Markdown("## Gemini API — separate cloud tab")
         with gr.Row():
             gemini_api_key = gr.Textbox(label="Gemini API key (not saved)", type="password")
@@ -2711,6 +2722,7 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
         gemini_video_download = gr.File(label="Gemini Veo clips / section videos", file_count="multiple")
 
     with gr.Tab("System Status"):
+        current_book_indicator_7 = gr.Markdown("**Current book:** Not selected", elem_classes=["current-book-indicator"])
         check_button = gr.Button("Check complete installation", variant="primary")
         setup_report = gr.Textbox(label="Local installation report", lines=22, interactive=False, elem_classes=["status-output"])
         colab_setup_status = gr.Textbox(label="Colab media server", lines=8, interactive=False, elem_classes=["status-output"])
@@ -2732,6 +2744,11 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
     ollama_chapters_event = ollama_chapters_button.click(fn=ollama_detect_chapters, inputs=[extracted_text, ollama_model, book_type], outputs=ollama_status, concurrency_limit=1, concurrency_id="ollama_processing")
     unload_ollama_button.click(fn=unload_ollama_from_ui, inputs=ollama_model, outputs=ollama_status)
     project_event = project_button.click(fn=prepare_project, inputs=[project_name, book_name, part_number, author_name], outputs=[project_status, project_output_path])
+    project_event.then(
+        fn=update_current_book_indicators,
+        inputs=book_name,
+        outputs=[current_book_indicator_1, current_book_indicator_2, current_book_indicator_3, current_book_indicator_4, current_book_indicator_5, current_book_indicator_6, current_book_indicator_7],
+    )
     refresh_projects_button.click(fn=refresh_project_list, inputs=existing_project, outputs=existing_project)
     delete_project_button.click(
         fn=request_project_deletion,
@@ -2767,7 +2784,11 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
     )
 
     state_outputs = [project_name, book_name, part_number, author_name, project_status, project_output_path, book_type, extracted_text, extraction_status, text_status, ollama_status, section_preview, reference_audio, reference_transcript, progress_status, final_audio, wav_download, mp3_download, audio_progress_bar, poet_image, video_progress_status, final_video_preview, final_video_download, subtitle_download, video_progress_bar, final_video_filename, max_characters, tts_engine, voicestudio_voice, voicebox_profile, voicebox_language, voicebox_model_size, voicebox_engine, sarvam_speaker, sarvam_api_key, fish_reference_id, colab_url, colab_token, device_choice, speech_speed, pause_duration, poetry_line_pause_duration, seed, nfe_steps, create_mp3, sadtalker_directory, sadtalker_environment, preprocess_mode, video_model_size, still_mode, output_resolution, burn_subtitles, subtitle_font, subtitle_font_size, video_transition, video_transition_duration, sadtalker_status, wan_checkpoint, wan_task, wan_prompt, wan_status, wan_size, wan_frame_num, wan_steps, wan_seed, wan_audio_section, ltx_status, ltx_mode, ltx_prompt, ltx_duration, ltx_fps]
-    existing_project.change(fn=open_selected_project, inputs=existing_project, outputs=state_outputs).then(fn=refresh_pipeline_status, inputs=project_output_path, outputs=pipeline_status_box, concurrency_id="pipeline_status")
+    existing_project.change(fn=open_selected_project, inputs=existing_project, outputs=state_outputs).then(fn=refresh_pipeline_status, inputs=project_output_path, outputs=pipeline_status_box, concurrency_id="pipeline_status").then(
+        fn=update_current_book_indicators,
+        inputs=book_name,
+        outputs=[current_book_indicator_1, current_book_indicator_2, current_book_indicator_3, current_book_indicator_4, current_book_indicator_5, current_book_indicator_6, current_book_indicator_7],
+    )
 
     persist_inputs = [project_output_path, extracted_text, book_type, extraction_status, text_status, ollama_status, section_preview, reference_audio, reference_transcript, poet_image_state, final_video_filename, max_characters, tts_engine, voicestudio_voice, voicebox_profile, voicebox_language, voicebox_model_size, voicebox_engine, sarvam_speaker, sarvam_api_key, fish_reference_id, colab_url, colab_token, device_choice, speech_speed, pause_duration, poetry_line_pause_duration, seed, nfe_steps, create_mp3, sadtalker_directory, sadtalker_environment, preprocess_mode, video_model_size, still_mode, output_resolution, burn_subtitles, subtitle_font, subtitle_font_size, video_transition, video_transition_duration, wan_checkpoint, wan_task, wan_prompt, wan_size, wan_frame_num, wan_steps, wan_seed, wan_audio_section, ltx_mode, ltx_prompt, ltx_duration, ltx_fps]
     project_saved_event = project_event.then(fn=persist_project_tabs, inputs=persist_inputs, outputs=[])
