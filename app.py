@@ -199,7 +199,7 @@ def export_corrected_text_to_word(corrected_text, book_title):
         run = paragraph.add_run(str(book_title or ""))
         run.bold = True
         run.font.size = Pt(12)
-        for line in text.replace("\\r\\n", "\\n").replace("\\r", "\\n").split("\\n"):
+        for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
             paragraph = document.add_paragraph()
             paragraph.paragraph_format.space_after = Pt(0)
             paragraph.add_run(line)
