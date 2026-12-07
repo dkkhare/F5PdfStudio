@@ -2099,21 +2099,17 @@ def start_remote_ltx23_video_generation(
     }
     base_prompt = str(ltx23_prompt or "").strip()
 
-    def generate_one(index, section_text, destination, audio_file):
+    def generate_one(index, _section_text, destination, audio_file):
         source = audio_file or (Path(manual_audio_copy) if manual_audio_copy and Path(manual_audio_copy).is_file() else None)
         if source is None:
             raise RuntimeError(f"No audio for section {index}. Generate the audio first (Tab 4).")
 
         def render(number, count, out, piece_audio, seconds):
-            prompt = base_prompt or (
-                "Realistic audio-conditioned video. If a reference image is available, preserve the "
-                "subject's identity and appearance. Match visible movement to the uploaded audio, "
-                "with natural facial movement and accurate lip synchronization. Context: "
-                + str(section_text)[:3000]
-            )
+            # The generated section audio is the conditioning input. Never send
+            # the poem/transcript as prompt text; only send an optional visual prompt.
             return generate_ltx_api_video(
                 workflow_kind=workflow_name,
-                prompt=prompt,
+                prompt=base_prompt,
                 output_path=out,
                 image_path=image_copy or None,
                 audio_path=piece_audio,
@@ -2647,9 +2643,9 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
                 sources=["upload"],
             )
             ltx23_prompt = gr.Textbox(
-                label="Positive prompt (optional; blank uses each text section)",
+                label="Visual prompt (optional; poem text is never sent)",
                 lines=5,
-                placeholder="Describe the motion and scene; leave blank to include the current Hindi text section.",
+                placeholder="Describe only the visuals, character, gestures, lighting and camera framing. Leave blank to use the workflow's default prompt.",
             )
             with gr.Row():
                 ltx23_extra_positive = gr.Textbox(
