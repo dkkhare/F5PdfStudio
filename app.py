@@ -1567,8 +1567,15 @@ def _cache_read(path):
 
 
 def _cache_write(path, value):
+    """Atomically persist resumable OCR/correction chunks."""
     try:
-        Path(path).write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+        destination = Path(path)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        temporary = destination.with_suffix(destination.suffix + ".tmp")
+        temporary.write_text(
+            json.dumps(value, ensure_ascii=False), encoding="utf-8"
+        )
+        temporary.replace(destination)
     except OSError:
         pass
 
@@ -1769,13 +1776,24 @@ def start_video_generation(
 
         event_type = event.get("type")
         if event_type == "progress":
+            active_match = re.search(
+                r"(?:generating|processing|rendering)\\s+(?:video\\s+)?section\\s+(\\d+)\\s*/\\s*(\\d+)",
+                str(event.get("message") or ""), re.I,
+            )
+            active_section = (
+                f"{active_match.group(1)}/{active_match.group(2)}"
+                if active_match else "Finishing current work / waiting for next section"
+            )
             last_status = (
-                f"{event.get('message', '')}\n\n"
-                f"Progress: {event.get('percentage', 0):.1f}%\n"
-                f"Completed position: {event.get('current', 0)}/{event.get('total', len(sections))}\n"
-                f"Elapsed: {event.get('elapsed', '')}\n"
-                f"Estimated remaining: {event.get('eta', '')}\n"
-                f"Expected completion: {event.get('finish', '')}\n"
+                "CURRENT VIDEO PRODUCTION STATUS\\n"
+                f"Total sections: {event.get('total', len(sections))}\\n"
+                f"Section video currently under process: {active_section}\\n"
+                f"Total section videos generated: {event.get('current', 0)}/{event.get('total', len(sections))}\\n"
+                f"Progress: {event.get('percentage', 0):.1f}%\\n"
+                f"Elapsed time: {event.get('elapsed', '')}\\n"
+                f"Estimated remaining time: {event.get('eta', '')}\\n"
+                f"Expected completion: {event.get('finish', '')}\\n"
+                f"Latest activity: {event.get('message', '')}\\n"
                 "A checkpoint is saved after every completed MP4 section."
             )
             yield last_status, None, None, None, event.get("percentage", 0)
