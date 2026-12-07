@@ -2202,8 +2202,9 @@ def combine_finished_videos(project_directory, max_minutes):
         f"Processed folder: {result.get('output_directory', '')}\n"
         + "\n".join(
         f"  {Path(c['path']).name}  sections {c['sections'][0]}-{c['sections'][-1]}  {c['seconds'] / 60:.1f} min"
-        for c in result["final_clips"]
+            for c in result["final_clips"]
         )
+    )
     return text, clips[0], clips
 
 
