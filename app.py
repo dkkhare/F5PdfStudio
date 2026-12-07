@@ -1383,10 +1383,10 @@ def _video_status_text(label, result, extra=""):
     text = (
         f"{label} {'stopped after the current section (checkpoint saved)' if result['status'] == 'stopped' else 'completed'}."
         f"\nCompleted sections: {result['completed_sections']}/{result['total_sections']}"
-        f"\nSection videos: {result.get('output_directory', '')}/sections  (<book>_<part>_<nnn>.mp4, text burned in)"
+        f"\nOriginal section videos: {result.get('output_directory', '')}/sections  (clean MP4s; overlays are separate reviewable assets)"
     )
     if clips:
-        text += "\nCombined clips (sections are never cut):\n" + "\n".join(
+        text += "\nProcessed combined clips (sections are never cut):\n" + "\n".join(
             f"  {Path(c['path']).name}  sections {c['sections'][0]}-{c['sections'][-1]}  {c['seconds'] / 60:.1f} min" for c in clips
         )
     if result.get("subtitle_file"):
@@ -1703,14 +1703,15 @@ def start_video_generation(
                     f"  {Path(clip).name}" for clip in result["final_clips"]
                 )
             last_status += (
-                "\n\nSection videos (text burned in): "
+                "\n\nOriginal section videos (not yet burned): "
                 f"{result.get('output_directory', '')}/sections/<book>_<part>_<nnn>.mp4"
+                "\nReview SRT/ASS and PNG assets in video/assets, then click Burn and Combine."
             )
             yield (
                 last_status,
                 final_video or (final_clips[-1] if final_clips else None),
                 final_clips or None,
-                result.get("subtitle_file"),
+                result.get("subtitle_files") or result.get("subtitle_file"),
                 100,
             )
             return
@@ -2191,14 +2192,18 @@ def combine_finished_videos(project_directory, max_minutes):
     if not str(project_directory or "").strip():
         raise gr.Error("Open or create a project first.")
     try:
-        result = pipeline.combine_existing_videos(project_directory, float(max_minutes or 10) * 60.0)
+        result = pipeline.burn_and_combine_existing_videos(project_directory, float(max_minutes or 10) * 60.0)
     except Exception as exc:
         raise gr.Error(f"Could not combine the section videos:\n{exc}") from exc
     clips = [clip["path"] for clip in result["final_clips"]]
-    text = "Combined finished section videos (a section is never cut):\n" + "\n".join(
+    text = (
+        "Burned every original section video and combined the processed outputs "
+        "(a section is never cut).\n"
+        f"Processed folder: {result.get('output_directory', '')}\n"
+        + "\n".join(
         f"  {Path(c['path']).name}  sections {c['sections'][0]}-{c['sections'][-1]}  {c['seconds'] / 60:.1f} min"
         for c in result["final_clips"]
-    )
+        )
     return text, clips[0], clips
 
 
@@ -2421,7 +2426,7 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
             pause_video_button = gr.Button("Pause after current video section")
             resume_video_button = gr.Button("Resume video generation")
             stop_video_button = gr.Button("Stop after current video section", variant="stop")
-            combine_now_button = gr.Button("Combine finished section videos now")
+            combine_now_button = gr.Button("Burn and Combine", variant="primary")
         video_control_status = gr.Textbox(label="Video controls", lines=3, interactive=False)
         with gr.Group(visible=False) as colab_video_group:
             gr.Markdown("### Colab media server connection (Wan2.2 / LTX-2.5)")
@@ -2444,10 +2449,10 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
             generate_video_button = gr.Button("Generate / Resume Video", variant="primary")
             video_progress_status = gr.Textbox(label="SadTalker progress", value="Generate the audio first (Tab 4).", lines=10, interactive=False, elem_classes=["status-output"])
             video_progress_bar = gr.Slider(0, 100, value=0, step=0.1, label="SadTalker progress (%)", interactive=False)
-            final_video_preview = gr.Video(label="Final video (first combined clip)")
+            final_video_preview = gr.Video(label="Original / processed video preview")
             with gr.Row():
-                final_video_download = gr.File(label="Download combined clips / section videos", file_count="multiple")
-                subtitle_download = gr.File(label="Download Hindi SRT")
+                final_video_download = gr.File(label="Download original / processed videos", file_count="multiple")
+                subtitle_download = gr.File(label="Download section SRT files", file_count="multiple")
 
         with gr.Group(visible=False) as wan_video_group:
             gr.Markdown("## Wan2.2 — Colab option")
