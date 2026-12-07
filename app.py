@@ -2784,7 +2784,7 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
             with gr.Row():
                 generate_ltx23_button = gr.Button("Generate / Resume LTX video", variant="primary")
             ltx23_status = gr.Textbox(
-                label="LTX API request / response / execution log",
+                label="LTX API production status + request / response / execution log",
                 lines=22,
                 max_lines=40,
                 interactive=False,
