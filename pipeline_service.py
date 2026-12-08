@@ -968,12 +968,16 @@ def _merge_srt_with_ass_template(
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
     ]
     for start_ass, end_ass, cue_lines in parsed_cues:
-        cue_mv = _compute_bottom_anchored_margin_v(
-            len(cue_lines),
-            base_fs_scaled,
-            base_outline_scaled,
-            base_shadow_scaled,
-            bottom_margin_scaled,
+        cue_mv = (
+            int(round(432.0 * (target_height / REF_BASE_HEIGHT)))
+            if is_title_cue
+            else _compute_bottom_anchored_margin_v(
+                len(cue_lines),
+                base_fs_scaled,
+                base_outline_scaled,
+                base_shadow_scaled,
+                bottom_margin_scaled,
+            )
         )
         joined_cue = (r"{\an5}" if is_title_cue else "") + r"\N".join(cue_lines)
         dialogue_lines.append(
@@ -1503,7 +1507,7 @@ def prepare_section_assets(
         and 0.0 < float(probe_media(audio_path)["duration"] or 0.0) < SHORT_AUDIO_MAX_SECONDS
     )
     if audio_is_title:
-        title_line = re.sub(r"\\s+", " ", str(text or "")).strip()
+        title_line = re.sub(r"\s+", " ", str(text or "")).strip()
         pages = [title_line] if title_line else []
     else:
         pages = paginate_text(
