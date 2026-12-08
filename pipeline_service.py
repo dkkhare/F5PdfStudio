@@ -598,9 +598,16 @@ def _poetry_source_lines(
     the following TTS section to fill its position.
     """
     display_lines: list[str] = []
+    first_content_line = True
     for source_line in str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         cleaned = re.sub(r"[ \t]+", " ", source_line).strip()
         if not cleaned or cleaned.startswith("*"):
+            continue
+        # Preserve the first real line as the section title/heading.
+        # Example: "राष्ट्र वन्दन" must remain a single subtitle line.
+        if first_content_line:
+            display_lines.append(cleaned)
+            first_content_line = False
             continue
         display_lines.extend(_split_poetry_source_line(cleaned))
     return display_lines
@@ -702,10 +709,12 @@ def write_srt(
     # Re-wrapping here would turn each poetry source line's two planned halves
     # into a variable number of lines and break the four-line cue grouping.
     preserved_pages = [
-        "\n".join(
-            line.rstrip()
-            for line in str(page or "").replace("\r", "").split("\n")
-            if line.strip()
+        _strip_trailing_period_per_line(
+            "\n".join(
+                line.rstrip()
+                for line in str(page or "").replace("\r", "").split("\n")
+                if line.strip()
+            )
         )
         for page in pages
     ]
@@ -726,7 +735,7 @@ def _strip_trailing_period_per_line(text: str) -> str:
     for line in str(text or "").replace("\r", "").split("\n"):
         cleaned = re.sub(r"[ \t]+", " ", line).strip()
         if cleaned:
-            cleaned = re.sub(r"[.।]+$", "", cleaned).strip()
+            cleaned = re.sub(r"\.+$", "", cleaned).strip()
             lines.append(cleaned)
     return "\n".join(lines)
 
@@ -2672,34 +2681,30 @@ def regenerate_project_srt_files(
         audio_paths.append(audio_path)
         section_asset_srts.append(str(assets["srt"]))
 
-    section_srts = write_section_srts(
-        directory,
-        [str(section) for section in sections],
-        ordered,
-        prefix,
-        resolved_size,
-        resolved_width,
-        resolved_height,
-        audio_paths=audio_paths,
-        poetry=poetry,
-    )
-    project_srt = write_project_srt(
-        directory,
-        [str(section) for section in sections],
-        ordered,
-        prefix,
-        resolved_size,
-        resolved_width,
-        resolved_height,
-        poetry=poetry,
-        audio_paths=audio_paths,
-    )
-    all_srt_files = list(dict.fromkeys(section_asset_srts + section_srts + [project_srt]))
+    # These per-section SRTs in video/assets are the sole burn-ready source.
+    # Clean up obsolete duplicate SRTs created by the former subtitles-folder flow.
+    legacy_subtitles_dir = video_directory(directory) / "subtitles"
+    if legacy_subtitles_dir.is_dir():
+        for legacy_srt in legacy_subtitles_dir.glob("*.srt"):
+            try:
+                legacy_srt.unlink()
+            except OSError:
+                pass
+        try:
+            legacy_subtitles_dir.rmdir()
+        except OSError:
+            pass
+    legacy_project_srt = video_directory(directory) / f"{prefix}_subtitles.srt"
+    if legacy_project_srt.is_file():
+        try:
+            legacy_project_srt.unlink()
+        except OSError:
+            pass
+
     return {
-        "srt_files": all_srt_files,
+        "srt_files": list(dict.fromkeys(section_asset_srts)),
         "section_count": len(sections),
         "poetry_rules_applied": poetry,
-        "project_srt": project_srt,
     }
 
 
