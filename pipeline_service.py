@@ -766,23 +766,16 @@ def _srt_to_ass(
 
     w = int(width)
     h = int(height)
-    sy = h / REF_BASE_HEIGHT
-    s_min = min(w / REF_BASE_WIDTH, sy)
-    if title_mode:
-        fs = int(round(200.0 * s_min))
-        margin_l = int(round(116.0 * (w / REF_BASE_WIDTH)))
-        margin_r = int(round(2036.0 * (w / REF_BASE_WIDTH)))
-        bottom_margin = int(round(432.0 * sy))
-        outline_px = 8.0 * s_min
-        shadow_px = 4.0 * s_min
-    else:
-        fs = int(round(float(font_size if int(font_size) > 0 else 100) * (s_min if max(w, h) >= 2000 else 1.0)))
-        fs = max(18, fs)
-        bottom_margin = max(0, int(round(SUB_BOTTOM_MARGIN * sy)))
-        margin_l = max(24, int(round(58.0 * (w / REF_BASE_WIDTH))))
-        margin_r = max(48, int(round((w * 0.50) + (58.0 * (w / REF_BASE_WIDTH)))))
-        outline_px = max(2.0, 4.0 * s_min)
-        shadow_px = max(1.0, 2.0 * s_min)
+    # Use one fixed ASS style for every output, referenced to the user's
+    # approved 3840x2160 template. The UI font-size setting must not silently
+    # change the subtitle appearance between sections or title cards.
+    style_scale = min(w / TARGET_4K_WIDTH, h / TARGET_4K_HEIGHT)
+    fs = max(1, int(round(200.0 * style_scale)))
+    margin_l = max(0, int(round(116.0 * (w / TARGET_4K_WIDTH))))
+    margin_r = max(0, int(round(2036.0 * (w / TARGET_4K_WIDTH))))
+    bottom_margin = max(0, int(round(432.0 * (h / TARGET_4K_HEIGHT))))
+    outline_px = 8.0 * style_scale
+    shadow_px = 4.0 * style_scale
 
     events: list[str] = []
     max_lines = 4
@@ -1003,15 +996,16 @@ def _parse_ts_seconds(ts: str) -> float:
 def _parse_ass_style_and_events(ass_path: Path, width: int, height: int) -> tuple[dict, list[tuple[float, float, list[str], int]]]:
     raw = Path(ass_path).read_text(encoding="utf-8-sig")
     play_res_x, play_res_y = width, height
+    style_scale = min(width / TARGET_4K_WIDTH, height / TARGET_4K_HEIGHT)
     style = {
         "fontname": "Nirmala UI",
-        "fontsize": float(max(24, int(round(200.0 * min(width / REF_BASE_WIDTH, height / REF_BASE_HEIGHT))))),
+        "fontsize": float(max(1, int(round(200.0 * style_scale)))),
         "alignment": 1,
-        "marginl": float(max(24, int(round(116.0 * (width / REF_BASE_WIDTH))))),
-        "marginr": float(max(48, int(round(max(116.0 * (width / REF_BASE_WIDTH), width * 0.50))))),
-        "marginv": float(max(24, int(round(SUB_BOTTOM_MARGIN * (height / REF_BASE_HEIGHT))))),
-        "outline": float(max(2.0, round(4.0 * min(width / REF_BASE_WIDTH, height / REF_BASE_HEIGHT)))),
-        "shadow": float(max(1.0, round(2.0 * min(width / REF_BASE_WIDTH, height / REF_BASE_HEIGHT)))),
+        "marginl": float(max(0, int(round(116.0 * (width / TARGET_4K_WIDTH)))),
+        "marginr": float(max(0, int(round(2036.0 * (width / TARGET_4K_WIDTH)))),
+        "marginv": float(max(0, int(round(432.0 * (height / TARGET_4K_HEIGHT)))),
+        "outline": float(max(0, int(round(8.0 * style_scale)))),
+        "shadow": float(max(0, int(round(4.0 * style_scale)))),
     }
     style_fields: list[str] = []
     event_fields: list[str] = []
@@ -1702,9 +1696,28 @@ def finalize_section_video(
     if not info["has_video"] or info["duration"] <= 0:
         raise RuntimeError(f"The engine output has no usable video: {source}")
     has_audio_file = bool(audio_path) and Path(str(audio_path)).is_file()
-    use_external = has_audio_file and (mux_audio or not info["has_audio"])
     audio_duration = probe_media(audio_path)["duration"] if has_audio_file else 0.0
-    duration = audio_duration if audio_duration > 0 else info["duration"]
+    # The locally generated orange title card already contains its delayed,
+    # padded audio and is deliberately longer than the source audio by the
+    # configured lead/tail. Preserve that full clip instead of truncating it
+    # to the original sub-5-second WAV during Burn and Combine.
+    is_short_audio_title = bool(
+        has_audio_file
+        and 0.0 < audio_duration < SHORT_AUDIO_MAX_SECONDS
+        and float(info["duration"]) >= (
+            audio_duration + SHORT_AUDIO_LEAD_SECONDS + SHORT_AUDIO_TAIL_SECONDS - 0.25
+        )
+    )
+    use_external = bool(
+        has_audio_file
+        and not is_short_audio_title
+        and (mux_audio or not info["has_audio"])
+    )
+    duration = (
+        float(info["duration"])
+        if is_short_audio_title
+        else (audio_duration if audio_duration > 0 else info["duration"])
+    )
     loop = use_external and info["duration"] + 0.05 < duration
 
     out_w = TARGET_4K_WIDTH if upscale_4k else max(64, int(width))
@@ -1742,14 +1755,40 @@ def finalize_section_video(
             if not pages:
                 raise RuntimeError(f"The reviewed subtitle file contains no usable cues: {srt_file}")
             ass_file = supplied_ass if supplied_ass and supplied_ass.is_file() else srt_file.with_suffix(".ass")
-            if not ass_file.is_file():
+            if is_short_audio_title:
+                # Rebuild the title cue at burn time, independent of stale
+                # review ASS files: one unbroken line, full orange-card timing,
+                # and an event-level centre position while retaining the
+                # approved shared ASS style (Alignment remains 1 in the style).
+                title_line = re.sub(r"\\s+", " ", str(text or "")).strip()
+                if title_line:
+                    title_srt = work / f"{destination.stem}_title_burn.srt"
+                    title_srt.write_text(
+                        f"1\\n{_srt_time(0.0)} --> {_srt_time(duration)}\\n{title_line}\\n",
+                        encoding="utf-8-sig",
+                    )
+                    srt_file = title_srt
+                    pages = [title_line]
+                    ass_file = work / f"{destination.stem}_title_burn.ass"
+                    _srt_to_ass(
+                        srt_file,
+                        ass_file,
+                        width=out_w,
+                        height=out_h,
+                        font_name="Nirmala UI",
+                        font_size=200,
+                        poetry=False,
+                        poetry_mode=False,
+                        title_mode=True,
+                    )
+            elif not ass_file.is_file():
                 _srt_to_ass(
                     srt_file,
                     ass_file,
                     width=out_w,
                     height=out_h,
-                    font_name=str(font_name or "Nirmala UI"),
-                    font_size=int(font_size or 100),
+                    font_name="Nirmala UI",
+                    font_size=200,
                     poetry=is_poetry,
                     poetry_mode=is_poetry,
                 )
@@ -1782,8 +1821,17 @@ def finalize_section_video(
     if use_external:
         command += ["-i", str(audio_path)]
 
-    spoken_end = min(audio_duration, duration) if (freeze_after_audio and audio_duration > 0) else 0.0
-    freeze_tail = bool(freeze_after_audio and spoken_end > 0 and duration > spoken_end + 0.02)
+    spoken_end = (
+        min(audio_duration, duration)
+        if (freeze_after_audio and audio_duration > 0 and not is_short_audio_title)
+        else 0.0
+    )
+    freeze_tail = bool(
+        freeze_after_audio
+        and not is_short_audio_title
+        and spoken_end > 0
+        and duration > spoken_end + 0.02
+    )
     if freeze_tail:
         tail_dur = max(0.01, duration - spoken_end)
         fc_parts = [
