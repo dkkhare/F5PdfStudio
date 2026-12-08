@@ -2746,21 +2746,51 @@ def burn_and_combine_existing_videos(
     if not raw_files:
         raise RuntimeError(f"No original section videos were found in {section_dir}.")
     checkpoint_sections = checkpoint.get("sections") or {}
+    checkpoint_paths_rebased = False
     for source in raw_files:
         match_index = re.search(r"_(\d+)\.mp4$", source.name)
         section_index = int(match_index.group(1))
         saved_entry = checkpoint_sections.get(str(section_index)) or {}
-        saved_path = Path(str(saved_entry.get("path") or ""))
+        saved_path_value = str(saved_entry.get("path") or "").strip()
+        saved_path = Path(saved_path_value).expanduser() if saved_path_value else None
+        if saved_path is not None and not saved_path.is_absolute():
+            saved_path = directory / saved_path
+
+        # Projects may be moved to another drive/folder after generation. If the
+        # checkpoint still identifies this exact section filename as an unburned
+        # original, but its old absolute path no longer exists, safely rebase the
+        # checkpoint path to the matching file in the current project's sections/.
         if (
-            not saved_entry
-            or bool(saved_entry.get("burned", True))
-            or not saved_path.is_file()
-            or saved_path.resolve() != source.resolve()
+            saved_entry
+            and not bool(saved_entry.get("burned", True))
+            and source.is_file()
+            and saved_path is not None
+            and not saved_path.is_file()
+            and saved_path.name.casefold() == source.name.casefold()
         ):
-            raise RuntimeError(
-                f"{source.name} is not confirmed as a clean original from the updated workflow. "
-                "Run Generate / Resume Video to replace legacy or incomplete section files before burning."
-            )
+            saved_entry["path"] = str(source)
+            checkpoint_paths_rebased = True
+            saved_path = source
+
+        if not saved_entry:
+            reason = "there is no saved checkpoint entry for this section"
+        elif bool(saved_entry.get("burned", True)):
+            reason = "the checkpoint marks this section as already burned or not a clean original"
+        elif saved_path is None or not saved_path.is_file():
+            reason = f"the checkpoint's original file is missing ({saved_path_value or 'no path recorded'})"
+        elif saved_path.resolve() != source.resolve():
+            reason = f"the checkpoint points to a different file ({saved_path})"
+        else:
+            continue
+        raise RuntimeError(
+            f"{source.name} cannot be verified as a clean original: {reason}. "
+            "If this project was moved, the checkpoint path can only be rebased when its "
+            "recorded filename matches this section. Otherwise run Generate / Resume Video "
+            "to recreate the missing or unverified original."
+        )
+
+    if checkpoint_paths_rebased:
+        _atomic_json(video_dir / "video_checkpoint.json", checkpoint)
 
     resolution = str(state.get("output_resolution") or settings.get("output_resolution") or "3840x2160")
     match = re.match(r"\s*(\d+)\s*[xX*]\s*(\d+)", resolution)
