@@ -591,23 +591,18 @@ def _poetry_source_lines(
     width: int = TARGET_4K_WIDTH,
     height: int = TARGET_4K_HEIGHT,
 ) -> list[str]:
-    """Keep the first section title intact, split remaining poetry lines, and ignore '*' placeholders.
+    """Split every actual poetry source line into two subtitle lines.
 
     A source line whose first non-whitespace character is '*' is a blank
     placeholder. It is deliberately omitted; lines are never borrowed from
-    the following TTS section to fill its position.
+    the following source line or TTS section to fill its position. There is
+    no title-line exception: every non-placeholder poetry line is split on
+    its own, without merging it with adjacent lines.
     """
     display_lines: list[str] = []
-    first_content_line = True
     for source_line in str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         cleaned = re.sub(r"[ \t]+", " ", source_line).strip()
         if not cleaned or cleaned.startswith("*"):
-            continue
-        # Preserve the first real line as the section title/heading.
-        # Example: "राष्ट्र वन्दन" must remain a single subtitle line.
-        if first_content_line:
-            display_lines.append(cleaned)
-            first_content_line = False
             continue
         display_lines.extend(_split_poetry_source_line(cleaned))
     return display_lines
