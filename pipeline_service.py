@@ -536,6 +536,52 @@ def layout_for(width: int, height: int, font_size: int) -> tuple[int, int]:
     return chars, lines
 
 
+def _split_poetry_source_line(line: str) -> list[str]:
+    """Split one real poetry source line into two word-safe subtitle lines."""
+    value = re.sub(r"[ \t]+", " ", str(line or "")).strip()
+    if not value:
+        return []
+    midpoint = len(value) / 2.0
+
+    # Treat a punctuation run (for example ... or ॥) as one split point.
+    punctuation_runs = [
+        match for match in re.finditer(r"[,;:.!?।॥…]+", value)
+        if match.start() > 0 and match.end() < len(value)
+        and value[:match.end()].strip() and value[match.end():].strip()
+    ]
+    if punctuation_runs:
+        split_match = min(
+            punctuation_runs,
+            key=lambda match: abs(match.end() - midpoint),
+        )
+        left = value[:split_match.end()].strip()
+        right = value[split_match.end():].strip()
+        if left and right:
+            return [left, right]
+
+    # No usable internal punctuation: choose the word boundary closest to half.
+    boundaries = [
+        match.start() for match in re.finditer(r"\s+", value)
+        if value[:match.start()].strip() and value[match.end():].strip()
+    ]
+    if boundaries:
+        split_at = min(
+            boundaries,
+            key=lambda position: (
+                abs(len(value[:position].strip()) - len(value[position:].strip())),
+                abs(position - midpoint),
+            ),
+        )
+        left = value[:split_at].strip()
+        right = value[split_at:].strip()
+        if left and right:
+            return [left, right]
+
+    # An indivisible one-word line cannot be split without breaking the word.
+    # Keep it intact rather than corrupting the poem.
+    return [value]
+
+
 def _poetry_source_lines(
     text: str,
     max_chars: int = 36,
@@ -545,37 +591,20 @@ def _poetry_source_lines(
     width: int = TARGET_4K_WIDTH,
     height: int = TARGET_4K_HEIGHT,
 ) -> list[str]:
-    """Preserve explicit source lines, split at spoken punctuation, then wrap for subtitles.
+    """Return two display lines per real poetry line; ignore '*' placeholders.
 
-    A comma, Hindi danda or sentence mark ends a display phrase. Never join that
-    phrase to the next source line: doing so was collapsing multiple Hindi verses
-    into one SRT cue when the next line ended in danda punctuation.
+    A source line whose first non-whitespace character is '*' is a blank
+    placeholder. It is deliberately omitted; lines are never borrowed from
+    the following TTS section to fill its position.
     """
-    raw_lines = [
-        re.sub(r"[ \t]+", " ", line).strip()
-        for line in str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
-        if line.strip()
-    ]
     display_lines: list[str] = []
-    # Use the actual subtitle font and its right-half safe width; max_chars is fallback only.
-    wrap_width = max(26, int(max_chars or 36))
-    for raw in raw_lines:
-        cleaned = re.sub(r"\s+([,.;:!?।॥…])", r"\1", raw).strip()
-        cleaned = re.sub(r",\.$", ",", cleaned)
-        phrases = [
-            phrase.strip()
-            for phrase in re.split(r"(?<=[,.!?।॥…])\s+", cleaned)
-            if phrase.strip()
-        ]
-        for phrase in phrases:
-            if not re.search(r"[,\.!?।॥…]$", phrase):
-                phrase += "."
-            # Apply one consistent 16-character word-aware layout to the complete
-            # spoken phrase. Pre-wrapping by pixel width here split phrases into
-            # fragments before the character-limit wrapper could balance them,
-            # creating avoidable one-word subtitle lines.
-            display_lines.extend(_wrap_words(phrase, 16))
+    for source_line in str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        cleaned = re.sub(r"[ \t]+", " ", source_line).strip()
+        if not cleaned or cleaned.startswith("*"):
+            continue
+        display_lines.extend(_split_poetry_source_line(cleaned))
     return display_lines
+
 
 
 def paginate_text(
@@ -669,23 +698,27 @@ def write_srt(
     first_number: int = 1,
     audio_path: Any = None,
 ) -> int:
+    # Pagination has already applied the document-specific wrapping rules.
+    # Re-wrapping here would turn each poetry source line's two planned halves
+    # into a variable number of lines and break the four-line cue grouping.
+    preserved_pages = [
+        "\n".join(
+            line.rstrip()
+            for line in str(page or "").replace("\r", "").split("\n")
+            if line.strip()
+        )
+        for page in pages
+    ]
     blocks = []
-    limited_pages = []
-    for page in pages:
-        limited_lines: list[str] = []
-        for line in str(page or "").replace("\r", "").split("\n"):
-            if line.strip():
-                # Keep whole words intact; no generated SRT display line exceeds 16 chars.
-                limited_lines.extend(_wrap_words(line.strip(), 16))
-        limited_pages.append("\n".join(limited_lines))
     for number, (page, (start, end)) in enumerate(
-        zip(limited_pages, page_timings(limited_pages, duration, audio_path=audio_path)),
+        zip(preserved_pages, page_timings(preserved_pages, duration, audio_path=audio_path)),
         start=first_number,
     ):
         blocks.append(f"{number}\n{_srt_time(start + offset)} --> {_srt_time(end + offset)}\n{page}")
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     Path(path).write_text("\n\n".join(blocks) + "\n", encoding="utf-8-sig")
     return first_number + len(blocks)
+
 
 
 def _strip_trailing_period_per_line(text: str) -> str:
@@ -2499,16 +2532,31 @@ def run_video_stage(
     }
 
 
-def write_section_srts(project_dir: Any, sections: list[str], ordered: list[dict], prefix: str,
-                       font_size: int, width: int, height: int) -> list[str]:
-    """Write one independently timed SRT per poetry audio/video section."""
-    chars, _ = layout_for(width, height, font_size)
+def write_section_srts(
+    project_dir: Any,
+    sections: list[str],
+    ordered: list[dict],
+    prefix: str,
+    font_size: int,
+    width: int,
+    height: int,
+    audio_paths: Optional[list[Any]] = None,
+    poetry: bool = True,
+) -> list[str]:
+    """Write one independently timed SRT per section."""
+    chars, lines_per_page = layout_for(width, height, font_size)
     destination_dir = video_directory(project_dir) / "subtitles"
     destination_dir.mkdir(parents=True, exist_ok=True)
     outputs: list[str] = []
     for index, (section_text, entry) in enumerate(zip(sections, ordered), start=1):
-        pages = paginate_text(section_text, chars, 4, preserve_lines=True)
-        timings = page_timings(pages, float(entry["duration"]))
+        pages = paginate_text(
+            section_text,
+            chars,
+            4 if poetry else lines_per_page,
+            preserve_lines=bool(poetry),
+        )
+        audio_path = audio_paths[index - 1] if audio_paths and index <= len(audio_paths) else None
+        timings = page_timings(pages, float(entry["duration"]), audio_path=audio_path)
         blocks = [
             f"{number}\n{_srt_time(start)} --> {_srt_time(end)}\n{page}"
             for number, (page, (start, end)) in enumerate(zip(pages, timings), start=1)
@@ -2519,30 +2567,141 @@ def write_section_srts(project_dir: Any, sections: list[str], ordered: list[dict
     return outputs
 
 
-def write_project_srt(project_dir: Any, sections: list[str], ordered: list[dict], prefix: str,
-                      font_size: int, width: int, height: int, poetry: bool) -> str:
-    """One SRT for the whole project (same pages as burned into the section videos)."""
-    chars, lines_l = layout_for(width, height, font_size)
+
+def write_project_srt(
+    project_dir: Any,
+    sections: list[str],
+    ordered: list[dict],
+    prefix: str,
+    font_size: int,
+    width: int,
+    height: int,
+    poetry: bool,
+    audio_paths: Optional[list[Any]] = None,
+) -> str:
+    """Write the project-wide SRT using the same per-section cue layout."""
+    chars, lines_per_page = layout_for(width, height, font_size)
     offset = 0.0
     number = 1
     blocks: list[str] = []
-    for text, entry in zip(sections, ordered):
-        pages = paginate_text(text, chars, lines_l, preserve_lines=poetry)
-        pages = [
-            "\n".join(
-                wrapped
-                for line in page.splitlines() if line.strip()
-                for wrapped in _wrap_words(line.strip(), 16)
-            )
-            for page in pages
-        ]
-        for page, (start, end) in zip(pages, page_timings(pages, entry["duration"])):
+    for index, (text, entry) in enumerate(zip(sections, ordered), start=1):
+        pages = paginate_text(
+            text,
+            chars,
+            4 if poetry else lines_per_page,
+            preserve_lines=bool(poetry),
+        )
+        audio_path = audio_paths[index - 1] if audio_paths and index <= len(audio_paths) else None
+        for page, (start, end) in zip(
+            pages,
+            page_timings(pages, float(entry["duration"]), audio_path=audio_path),
+        ):
             blocks.append(f"{number}\n{_srt_time(start + offset)} --> {_srt_time(end + offset)}\n{page}")
             number += 1
-        offset += entry["duration"]
+        offset += float(entry["duration"])
     destination = video_directory(project_dir) / f"{prefix}_subtitles.srt"
     destination.write_text("\n\n".join(blocks) + "\n", encoding="utf-8-sig")
     return str(destination)
+
+
+
+def regenerate_project_srt_files(
+    project_dir: Any,
+    *,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+    font_name: Optional[str] = None,
+    font_size: Optional[int] = None,
+) -> dict:
+    """Regenerate all project SRTs and matching review assets without touching videos."""
+    directory = Path(str(project_dir)).expanduser()
+    if not directory.is_dir():
+        raise RuntimeError(f"Project folder does not exist: {directory}")
+
+    stored = _read_json(directory / "sections.json")
+    sections = stored.get("sections")
+    if not isinstance(sections, list) or not sections:
+        raise RuntimeError("No saved TTS sections were found. Detect and save TTS sections first.")
+
+    state = _read_json(directory / "project_state.json")
+    checkpoint = _read_json(video_directory(directory) / "video_checkpoint.json")
+    settings = checkpoint.get("settings") or {}
+    resolution = str(state.get("output_resolution") or settings.get("output_resolution") or "3840x2160")
+    match = re.match(r"\s*(\d+)\s*[xX*]\s*(\d+)", resolution)
+    resolved_width = int(width or (match.group(1) if match else 3840))
+    resolved_height = int(height or (match.group(2) if match else 2160))
+    resolved_font = str(font_name or state.get("subtitle_font") or settings.get("font") or "Nirmala UI")
+    resolved_size = int(font_size or state.get("subtitle_font_size") or settings.get("font_size") or 70)
+    book_name, part_number, author_name = project_meta(directory)
+    prefix = project_prefix(book_name, part_number)
+    book_type = str(state.get("book_type") or stored.get("book_type") or "Others").strip()
+    poetry = book_type.casefold() == "poetry"
+
+    ordered: list[dict] = []
+    audio_paths: list[Optional[Path]] = []
+    section_asset_srts: list[str] = []
+    for index, section_text in enumerate(sections, start=1):
+        audio_path = find_audio_section(directory, index)
+        video_path = video_section_path(directory, index)
+        timing_source = audio_path if audio_path and audio_path.is_file() else (
+            video_path if video_path.is_file() else None
+        )
+        if timing_source is None:
+            raise RuntimeError(
+                f"Cannot regenerate section {index}: neither its section audio nor original video exists."
+            )
+        measured = probe_media(timing_source)
+        duration = float(measured.get("duration") or 0.0)
+        if duration <= 0:
+            raise RuntimeError(f"Could not determine the duration of section {index}: {timing_source}")
+        assets = prepare_section_assets(
+            directory,
+            index,
+            str(section_text),
+            duration,
+            width=resolved_width,
+            height=resolved_height,
+            font_name=resolved_font,
+            font_size=resolved_size,
+            poetry=poetry,
+            book_name=book_name,
+            author_name=author_name,
+            audio_path=audio_path,
+        )
+        ordered.append({"duration": duration})
+        audio_paths.append(audio_path)
+        section_asset_srts.append(str(assets["srt"]))
+
+    section_srts = write_section_srts(
+        directory,
+        [str(section) for section in sections],
+        ordered,
+        prefix,
+        resolved_size,
+        resolved_width,
+        resolved_height,
+        audio_paths=audio_paths,
+        poetry=poetry,
+    )
+    project_srt = write_project_srt(
+        directory,
+        [str(section) for section in sections],
+        ordered,
+        prefix,
+        resolved_size,
+        resolved_width,
+        resolved_height,
+        poetry=poetry,
+        audio_paths=audio_paths,
+    )
+    all_srt_files = list(dict.fromkeys(section_asset_srts + section_srts + [project_srt]))
+    return {
+        "srt_files": all_srt_files,
+        "section_count": len(sections),
+        "poetry_rules_applied": poetry,
+        "project_srt": project_srt,
+    }
+
 
 
 def burn_and_combine_existing_videos(
@@ -2699,6 +2858,6 @@ __all__ = [
     "audio_directory", "audio_section_path", "find_audio_section", "migrate_legacy_audio",
     "video_directory", "video_section_directory", "video_section_path",
     "get_canonical_sections", "load_matching_sections", "update_stage", "read_pipeline", "format_pipeline_status",
-    "probe_media", "paginate_text", "layout_for", "finalize_section_video", "group_by_duration",
+    "probe_media", "paginate_text", "layout_for", "regenerate_project_srt_files", "finalize_section_video", "group_by_duration",
     "combine_clips", "split_audio", "generate_in_pieces", "run_video_stage", "combine_existing_videos", "burn_and_combine_existing_videos", "write_project_srt",
 ]
