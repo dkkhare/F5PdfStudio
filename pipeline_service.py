@@ -757,6 +757,7 @@ def _srt_to_ass(
     font_size: int = 100,
     poetry: bool = False,
     poetry_mode: bool = False,
+    title_mode: bool = False,
     **kwargs: Any,
 ) -> Path:
     """Convert SRT cues into an ASS script anchored at SUB_BOTTOM_MARGIN (scaled) from bottom, growing upward."""
@@ -767,13 +768,21 @@ def _srt_to_ass(
     h = int(height)
     sy = h / REF_BASE_HEIGHT
     s_min = min(w / REF_BASE_WIDTH, sy)
-    fs = int(round(float(font_size if int(font_size) > 0 else 100) * (s_min if max(w, h) >= 2000 else 1.0)))
-    fs = max(18, fs)
-    bottom_margin = max(0, int(round(SUB_BOTTOM_MARGIN * sy)))
-    margin_l = max(24, int(round(58.0 * (w / REF_BASE_WIDTH))))
-    margin_r = max(48, int(round((w * 0.50) + (58.0 * (w / REF_BASE_WIDTH)))))
-    outline_px = max(2.0, 4.0 * s_min)
-    shadow_px = max(1.0, 2.0 * s_min)
+    if title_mode:
+        fs = int(round(200.0 * s_min))
+        margin_l = int(round(116.0 * (w / REF_BASE_WIDTH)))
+        margin_r = int(round(2036.0 * (w / REF_BASE_WIDTH)))
+        bottom_margin = int(round(432.0 * sy))
+        outline_px = 8.0 * s_min
+        shadow_px = 4.0 * s_min
+    else:
+        fs = int(round(float(font_size if int(font_size) > 0 else 100) * (s_min if max(w, h) >= 2000 else 1.0)))
+        fs = max(18, fs)
+        bottom_margin = max(0, int(round(SUB_BOTTOM_MARGIN * sy)))
+        margin_l = max(24, int(round(58.0 * (w / REF_BASE_WIDTH))))
+        margin_r = max(48, int(round((w * 0.50) + (58.0 * (w / REF_BASE_WIDTH)))))
+        outline_px = max(2.0, 4.0 * s_min)
+        shadow_px = max(1.0, 2.0 * s_min)
 
     events: list[str] = []
     max_lines = 4
@@ -798,7 +807,7 @@ def _srt_to_ass(
             return f"{int(hh)}:{int(mm):02d}:{int(sec):02d}.{cs:02d}"
 
         cue_mv = _compute_bottom_anchored_margin_v(len(text_lines), fs, outline_px, shadow_px, bottom_margin)
-        ass_text = r"\N".join(text_lines)
+        ass_text = (r"{\an5}" if title_mode else "") + r"\N".join(text_lines)
         events.append(f"Dialogue: 0,{to_ass_ts(start_str)},{to_ass_ts(end_str)},Default,,0,0,{cue_mv},,{ass_text}")
 
     default_mv = _compute_bottom_anchored_margin_v(max_lines, fs, outline_px, shadow_px, bottom_margin)
@@ -808,7 +817,8 @@ def _srt_to_ass(
         f"PlayResX: {w}\n"
         f"PlayResY: {h}\n"
         "WrapStyle: 2\n"
-        "ScaledBorderAndShadow: yes\n\n"
+        + ("; F5_TITLE_CUE: true\n" if title_mode else "")
+        + "ScaledBorderAndShadow: yes\n\n"
         "[V4+ Styles]\n"
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
@@ -854,6 +864,7 @@ def _merge_srt_with_ass_template(
     s_min = min(sx, sy)
     bottom_margin_scaled = SUB_BOTTOM_MARGIN * (target_height / REF_BASE_HEIGHT)
 
+    is_title_cue = "; F5_TITLE_CUE: true" in ass_raw
     srt_raw = Path(srt_path).read_text(encoding="utf-8-sig")
     blocks = [b.strip() for b in re.split(r"\r?\n\s*\r?\n", srt_raw) if b.strip()]
 
@@ -915,28 +926,27 @@ def _merge_srt_with_ass_template(
                         pass
                 return min_val
 
-            base_fs_scaled = scale_field("fontsize", s_min, 10.0)
-            base_outline_scaled = scale_field("outline", s_min, 0.0)
-            base_shadow_scaled = scale_field("shadow", s_min, 0.0)
-            scale_field("marginl", sx, 0.0)
-            if "marginr" in row:
-                try:
-                    row["marginr"] = str(max(48, int(round(max(float(row["marginr"]) * sx, target_width * 0.50)))))
-                except ValueError:
-                    pass
-
-            if "alignment" in row:
-                row["alignment"] = "1"
-            if "marginv" in row:
-                row["marginv"] = str(
-                    _compute_bottom_anchored_margin_v(
-                        max_cue_lines,
-                        base_fs_scaled,
-                        base_outline_scaled,
-                        base_shadow_scaled,
-                        bottom_margin_scaled,
-                    )
-                )
+            if is_title_cue:
+                base_fs_scaled = float(row.get("fontsize", 200))
+                base_outline_scaled = float(row.get("outline", 8))
+                base_shadow_scaled = float(row.get("shadow", 4))
+            else:
+                base_fs_scaled = scale_field("fontsize", s_min, 10.0)
+                base_outline_scaled = scale_field("outline", s_min, 0.0)
+                base_shadow_scaled = scale_field("shadow", s_min, 0.0)
+                scale_field("marginl", sx, 0.0)
+                if "marginr" in row:
+                    try:
+                        row["marginr"] = str(max(48, int(round(max(float(row["marginr"]) * sx, target_width * 0.50)))))
+                    except ValueError:
+                        pass
+                if "alignment" in row:
+                    row["alignment"] = "1"
+                if "marginv" in row:
+                    row["marginv"] = str(_compute_bottom_anchored_margin_v(
+                        max_cue_lines, base_fs_scaled, base_outline_scaled,
+                        base_shadow_scaled, bottom_margin_scaled
+                    ))
 
             rebuilt = ",".join(row.get(f, "") for f in style_fields)
             updated_header_lines.append(f"{prefix}:{rebuilt}")
@@ -965,7 +975,7 @@ def _merge_srt_with_ass_template(
             base_shadow_scaled,
             bottom_margin_scaled,
         )
-        joined_cue = r"\N".join(cue_lines)
+        joined_cue = (r"{\an5}" if is_title_cue else "") + r"\N".join(cue_lines)
         dialogue_lines.append(
             f"Dialogue: 0,{start_ass},{end_ass},Default,,0,0,{cue_mv},,{joined_cue}"
         )
@@ -1045,6 +1055,8 @@ def _parse_ass_style_and_events(ass_path: Path, width: int, height: int) -> tupl
             except ValueError:
                 cue_mv = int(style["marginv"])
             txt = row.get("text", "")
+            if r"\an5" in txt:
+                style["alignment"] = 5
             txt = re.sub(r"\{[^}]*\}", "", txt)
             lines_c = [ln.strip() for ln in re.split(r"\\N|\\n|\n", txt) if ln.strip()]
             if end_sec > start_sec and lines_c:
@@ -1155,11 +1167,14 @@ def _render_cue_overlay_png(
     line_step = nominal_h + line_gap
     total_h = len(fitted) * line_step - line_gap
 
-    y_bottom_target = max(total_h + 12, height - bottom_margin)
-    last_asc, last_desc = fitted[-1][1].getmetrics()
-    last_h = max(1, last_asc + last_desc)
-    last_y = y_bottom_target - last_h - outline_px
-    y_top = max(12, int(round(last_y - (len(fitted) - 1) * line_step)))
+    if align == 5:
+        y_top = max(12, int(round((height - total_h) / 2)))
+    else:
+        y_bottom_target = max(total_h + 12, height - bottom_margin)
+        last_asc, last_desc = fitted[-1][1].getmetrics()
+        last_h = max(1, last_asc + last_desc)
+        last_y = y_bottom_target - last_h - outline_px
+        y_top = max(12, int(round(last_y - (len(fitted) - 1) * line_step)))
 
     for idx, (line_str, cur_font, tw) in enumerate(fitted):
         row_top = y_top + idx * line_step
@@ -1482,16 +1497,25 @@ def prepare_section_assets(
     assets_dir.mkdir(parents=True, exist_ok=True)
     stem = section_stem(*project_identity(project_dir), int(section_index))
     chars, lines_l = layout_for(width, height, font_size)
-    pages = paginate_text(
-        text,
-        chars,
-        4 if poetry else lines_l,
-        preserve_lines=bool(poetry),
-        font_name=font_name,
-        font_size=font_size,
-        width=width,
-        height=height,
+    audio_is_title = bool(
+        audio_path
+        and Path(str(audio_path)).is_file()
+        and 0.0 < float(probe_media(audio_path)["duration"] or 0.0) < SHORT_AUDIO_MAX_SECONDS
     )
+    if audio_is_title:
+        title_line = re.sub(r"\\s+", " ", str(text or "")).strip()
+        pages = [title_line] if title_line else []
+    else:
+        pages = paginate_text(
+            text,
+            chars,
+            4 if poetry else lines_l,
+            preserve_lines=bool(poetry),
+            font_name=font_name,
+            font_size=font_size,
+            width=width,
+            height=height,
+        )
     srt_path = assets_dir / f"{stem}.srt"
     write_srt(pages, max(0.01, float(duration)), srt_path, audio_path=audio_path)
     ass_path = srt_path.with_suffix(".ass")
@@ -1504,6 +1528,7 @@ def prepare_section_assets(
         font_size=int(font_size or 70),
         poetry=bool(poetry),
         poetry_mode=bool(poetry),
+        title_mode=audio_is_title,
     )
 
     sx = max(64, int(width)) / REF_BASE_WIDTH
