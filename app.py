@@ -2449,12 +2449,13 @@ def regenerate_all_srt_files_from_ui(project_directory):
     except Exception as exc:
         raise gr.Error(f"Could not regenerate project SRT files:\n{exc}") from exc
     files = list(result.get("srt_files") or [])
-    mode = "Poetry-specific two-line splitting" if result.get("poetry_rules_applied") else "standard document wrapping"
+    mode = "Poetry layout (section heading kept intact)" if result.get("poetry_rules_applied") else "standard document wrapping"
     status = (
-        f"Regenerated {len(files)} SRT files for {result.get('section_count', 0)} sections.\n"
+        f"Regenerated {len(files)} section SRT files for {result.get('section_count', 0)} sections.\n"
         f"Subtitle layout: {mode}.\n"
-        "Original audio and video files were not changed.\n"
-        "Section SRT/ASS review assets and the combined project SRT have been refreshed."
+        "The latest SRTs overwrite the burn-ready files in video/assets.\n"
+        "Trailing full stops were removed from subtitle lines.\n"
+        "Obsolete duplicate SRT files in video/subtitles were cleaned up. Audio and videos were not changed."
     )
     return status, files
 
