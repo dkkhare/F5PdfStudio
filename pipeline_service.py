@@ -1001,9 +1001,9 @@ def _parse_ass_style_and_events(ass_path: Path, width: int, height: int) -> tupl
         "fontname": "Nirmala UI",
         "fontsize": float(max(1, int(round(200.0 * style_scale)))),
         "alignment": 1,
-        "marginl": float(max(0, int(round(116.0 * (width / TARGET_4K_WIDTH)))),
-        "marginr": float(max(0, int(round(2036.0 * (width / TARGET_4K_WIDTH)))),
-        "marginv": float(max(0, int(round(432.0 * (height / TARGET_4K_HEIGHT)))),
+        "marginl": float(max(0, int(round(116.0 * (width / TARGET_4K_WIDTH))))),
+        "marginr": float(max(0, int(round(2036.0 * (width / TARGET_4K_WIDTH))))),
+        "marginv": float(max(0, int(round(432.0 * (height / TARGET_4K_HEIGHT))))),
         "outline": float(max(0, int(round(8.0 * style_scale)))),
         "shadow": float(max(0, int(round(4.0 * style_scale)))),
     }
@@ -1760,11 +1760,11 @@ def finalize_section_video(
                 # review ASS files: one unbroken line, full orange-card timing,
                 # and an event-level centre position while retaining the
                 # approved shared ASS style (Alignment remains 1 in the style).
-                title_line = re.sub(r"\\s+", " ", str(text or "")).strip()
+                title_line = re.sub(r"\s+", " ", str(text or "")).strip()
                 if title_line:
                     title_srt = work / f"{destination.stem}_title_burn.srt"
                     title_srt.write_text(
-                        f"1\\n{_srt_time(0.0)} --> {_srt_time(duration)}\\n{title_line}\\n",
+                        f"1\n{_srt_time(0.0)} --> {_srt_time(duration)}\n{title_line}\n",
                         encoding="utf-8-sig",
                     )
                     srt_file = title_srt
