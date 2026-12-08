@@ -1138,28 +1138,23 @@ def _render_cue_overlay_png(
     ml = max(12, int(round(float(style.get("marginl", 58.0)) * scale_x)))
     mr = max(24, int(round(max(float(style.get("marginr", 58.0)) * scale_x, width * 0.50))))
     align = int(style.get("alignment", 1))
-    outline_px = max(2, int(round(float(style.get("outline", 4.0)) * scale_min)))
-    shadow_px = max(1, int(round(float(style.get("shadow", 2.0)) * scale_min)))
-    bottom_margin = max(0, int(round(SUB_BOTTOM_MARGIN * (height / REF_BASE_HEIGHT))))
+    outline_px = max(2, int(round(float(style.get("outline", 8.0)) * scale_min)))
+    shadow_px = max(1, int(round(float(style.get("shadow", 4.0)) * scale_min)))
+    bottom_margin = max(0, int(round(432.0 * (height / TARGET_4K_HEIGHT))))
 
     font_name = str(style.get("fontname", "Nirmala UI"))
     font = _load_pil_font(font_name, fs)
     canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(canvas)
 
-    avail_w = max(80, width - ml - mr)
+    # ASS style font size is authoritative. Do not silently shrink text in the
+    # fallback renderer; centred title cues use the full canvas width.
+    avail_w = max(80, width - 2 * ml) if align == 5 else max(80, width - ml - mr)
     fitted = []
     for line_str in lines_c:
-        cur_fs = fs
-        cur_font = font
-        bbox = draw.textbbox((0, 0), line_str, font=cur_font)
+        bbox = draw.textbbox((0, 0), line_str, font=font)
         tw = bbox[2] - bbox[0]
-        while tw > avail_w and cur_fs > 12:
-            cur_fs -= 2
-            cur_font = _load_pil_font(font_name, cur_fs)
-            bbox = draw.textbbox((0, 0), line_str, font=cur_font)
-            tw = bbox[2] - bbox[0]
-        fitted.append((line_str, cur_font, tw))
+        fitted.append((line_str, font, tw))
 
     ascent, descent = font.getmetrics()
     nominal_h = max(fs, ascent + descent)
