@@ -591,7 +591,7 @@ def _poetry_source_lines(
     width: int = TARGET_4K_WIDTH,
     height: int = TARGET_4K_HEIGHT,
 ) -> list[str]:
-    """Return two display lines per real poetry line; ignore '*' placeholders.
+    """Keep the first section title intact, split remaining poetry lines, and ignore '*' placeholders.
 
     A source line whose first non-whitespace character is '*' is a blank
     placeholder. It is deliberately omitted; lines are never borrowed from
@@ -2554,7 +2554,7 @@ def write_section_srts(
 ) -> list[str]:
     """Write one independently timed SRT per section."""
     chars, lines_per_page = layout_for(width, height, font_size)
-    destination_dir = video_directory(project_dir) / "subtitles"
+    destination_dir = video_directory(project_dir) / "assets"
     destination_dir.mkdir(parents=True, exist_ok=True)
     outputs: list[str] = []
     for index, (section_text, entry) in enumerate(zip(sections, ordered), start=1):
@@ -2570,7 +2570,8 @@ def write_section_srts(
             f"{number}\n{_srt_time(start)} --> {_srt_time(end)}\n{page}"
             for number, (page, (start, end)) in enumerate(zip(pages, timings), start=1)
         ]
-        destination = destination_dir / f"{prefix}_section_{index:03d}.srt"
+        book_name, part_number = project_identity(project_dir)
+        destination = destination_dir / f"{section_stem(book_name, part_number, index)}.srt"
         destination.write_text("\n\n".join(blocks) + ("\n" if blocks else ""), encoding="utf-8-sig")
         outputs.append(str(destination))
     return outputs
