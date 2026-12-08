@@ -216,8 +216,13 @@ def export_corrected_text_to_word(corrected_text, book_title):
 
 
 def update_current_book_header(book_title):
-    title = str(book_title or "").strip() or "No project selected"
-    return f"<div class='f5-current-book-title'>{html.escape(title)}</div>"
+    title = str(book_title or "").strip() or "Select a project"
+    return (
+        "<div class='mandir-current-book'>"
+        f"<h1>{html.escape(title)}</h1>"
+        "<div class='mandir-current-label'>CURRENT BOOK</div>"
+        "</div>"
+    )
 
 
 def prepare_project(project_name, book_name, part_number, author_name):
@@ -2301,17 +2306,32 @@ body, .gradio-container {
 #f5pdfstudio-app .f5-welcome .eyebrow { color:#c5c2ff; font-size:10px; font-weight:800; letter-spacing:1.6px; }
 #f5pdfstudio-app .f5-welcome h2 { margin:9px 0 7px; color:#fff; font-size:clamp(24px,3vw,34px); line-height:1.15; letter-spacing:-1px; }
 #f5pdfstudio-app .f5-welcome p { margin:0; color:#d1d6e8; font-size:13px; }
+#f5pdfstudio-app .mandir-brand {
+    text-align:center; padding:12px 8px 16px; margin:0 0 8px;
+}
+#f5pdfstudio-app .mandir-brand h1 {
+    margin:0; color:#172235; font-size:clamp(30px,4vw,42px);
+    line-height:1.12; font-weight:900; letter-spacing:-.8px;
+}
+#f5pdfstudio-app .mandir-brand h2 {
+    margin:8px 0 0; color:#647087; font-size:clamp(15px,2vw,21px);
+    line-height:1.35; font-weight:700; letter-spacing:0;
+}
 #f5pdfstudio-app #current-book-header {
     display:block !important; width:100% !important; text-align:center !important;
     margin:0 0 20px !important; padding:0 !important;
 }
-#f5pdfstudio-app .f5-current-book-title {
+#f5pdfstudio-app .mandir-current-book {
     display:block; width:100%; box-sizing:border-box; text-align:center;
-    color:#ffffff; background:linear-gradient(110deg,#252b55,#51458b);
-    border:1px solid #7166a7; border-radius:14px;
-    font-size:clamp(26px,3.2vw,38px); line-height:1.2; font-weight:900;
-    letter-spacing:.2px; padding:15px 20px 17px;
-    text-shadow:0 1px 2px #1118; box-shadow:0 8px 22px #27315324;
+    padding:8px 12px 15px; border-bottom:1px solid var(--f5-line);
+}
+#f5pdfstudio-app .mandir-current-book h1 {
+    margin:0; color:#252b55; font-size:clamp(27px,3.5vw,40px);
+    line-height:1.2; font-weight:900; letter-spacing:.1px;
+}
+#f5pdfstudio-app .mandir-current-label {
+    margin-top:5px; color:#78839a; font-size:10px;
+    font-weight:850; letter-spacing:1.5px;
 }
 #f5pdfstudio-app .tabs {
     display:grid !important; grid-template-columns:238px minmax(0,1fr) !important;
@@ -2421,6 +2441,25 @@ def combine_finished_videos(project_directory, max_minutes, transition_type):
     return text, clips[0], downloads
 
 
+def regenerate_all_srt_files_from_ui(project_directory):
+    if not str(project_directory or "").strip():
+        raise gr.Error("Open or create a project first.")
+    try:
+        result = pipeline.regenerate_project_srt_files(project_directory)
+    except Exception as exc:
+        raise gr.Error(f"Could not regenerate project SRT files:\n{exc}") from exc
+    files = list(result.get("srt_files") or [])
+    mode = "Poetry-specific two-line splitting" if result.get("poetry_rules_applied") else "standard document wrapping"
+    status = (
+        f"Regenerated {len(files)} SRT files for {result.get('section_count', 0)} sections.\n"
+        f"Subtitle layout: {mode}.\n"
+        "Original audio and video files were not changed.\n"
+        "Section SRT/ASS review assets and the combined project SRT have been refreshed."
+    )
+    return status, files
+
+
+
 def _pause_stage(name, also_video=False):
     def action():
         message = pipeline.get_control(name).pause()
@@ -2448,20 +2487,11 @@ def _stop_stage(name, also_video=False):
     return action
 
 
-with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f5pdfstudio-app") as demo:
+with gr.Blocks(title="MandirStudio — Book Production Studio", elem_id="f5pdfstudio-app") as demo:
     gr.Markdown("""
-<div class="f5-brandbar">
-  <div class="f5-brandmark">F5</div>
-  <div class="f5-brandcopy">
-    <strong>F5PdfStudio</strong>
-    <small>DOCUMENT · AUDIOBOOK · VIDEO WORKSPACE</small>
-  </div>
-  <div class="f5-local-pill">● LOCAL WORKSPACE</div>
-</div>
-<div class="f5-welcome">
-  <div class="eyebrow">YOUR AI BOOK PRODUCTION STUDIO</div>
-  <h2>From document to audiobook and video.</h2>
-  <p>Extract, refine, narrate and produce your book with your existing local and cloud AI tools.</p>
+<div class="mandir-brand">
+  <h1>MandirStudio</h1>
+  <h2>Extract, refine, narrate and produce your book</h2>
 </div>
 """)
 
@@ -2470,7 +2500,7 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
         elem_id="current-book-header",
     )
 
-    with gr.Tab("Overview / Projects"):
+    with gr.Tab("Overview"):
         gr.Markdown("### Project workspace\nOpen an existing book project or create a new one. Your saved sections, audio checkpoints and video outputs remain in their existing project folders.")
         with gr.Row():
             existing_project = gr.Dropdown(choices=[NEW_PROJECT_CHOICE, *list_existing_projects()], value=NEW_PROJECT_CHOICE, label="Existing project / New project")
@@ -2657,6 +2687,7 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
             pause_video_button = gr.Button("Pause after current video section")
             resume_video_button = gr.Button("Resume video generation")
             stop_video_button = gr.Button("Stop after current video section", variant="stop")
+            regenerate_srt_button = gr.Button("Regenerate All SRT Files")
             combine_now_button = gr.Button("Burn and Combine", variant="primary")
         video_control_status = gr.Textbox(label="Video controls", lines=3, interactive=False)
         with gr.Group(visible=False) as colab_video_group:
@@ -3038,6 +3069,13 @@ with gr.Blocks(title="F5PdfStudio — Local AI + Colab Media Studio", elem_id="f
     pause_gemini_button.click(fn=_pause_stage("gemini", True), inputs=[], outputs=gemini_control_status, concurrency_id="gemini_controls")
     resume_gemini_button.click(fn=_resume_stage("gemini", True), inputs=[], outputs=gemini_control_status, concurrency_id="gemini_controls")
     stop_gemini_button.click(fn=_stop_stage("gemini", True), inputs=[], outputs=gemini_control_status, concurrency_id="gemini_controls")
+    regenerate_srt_button.click(
+        fn=regenerate_all_srt_files_from_ui,
+        inputs=[project_output_path],
+        outputs=[video_control_status, subtitle_download],
+        concurrency_limit=1,
+        concurrency_id="srt_regeneration",
+    )
     combine_now_button.click(fn=combine_finished_videos, inputs=[project_output_path, max_clip_minutes, video_transition], outputs=[video_control_status, final_video_preview, final_video_download], concurrency_id="video_combine")
 
     refresh_pipeline_button.click(fn=refresh_pipeline_status, inputs=project_output_path, outputs=pipeline_status_box, concurrency_id="pipeline_status")
