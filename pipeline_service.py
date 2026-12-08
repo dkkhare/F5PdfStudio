@@ -807,7 +807,8 @@ def _srt_to_ass(
             return f"{int(hh)}:{int(mm):02d}:{int(sec):02d}.{cs:02d}"
 
         cue_mv = _compute_bottom_anchored_margin_v(len(text_lines), fs, outline_px, shadow_px, bottom_margin)
-        ass_text = (r"{\an5}" if title_mode else "") + r"\N".join(text_lines)
+        title_override = rf"{{\an5\pos({w // 2},{h // 2})}}" if title_mode else ""
+        ass_text = title_override + r"\N".join(text_lines)
         events.append(f"Dialogue: 0,{to_ass_ts(start_str)},{to_ass_ts(end_str)},Default,,0,0,{cue_mv},,{ass_text}")
 
     default_mv = _compute_bottom_anchored_margin_v(max_lines, fs, outline_px, shadow_px, bottom_margin)
@@ -979,7 +980,8 @@ def _merge_srt_with_ass_template(
                 bottom_margin_scaled,
             )
         )
-        joined_cue = (r"{\an5}" if is_title_cue else "") + r"\N".join(cue_lines)
+        title_override = rf"{{\an5\pos({target_width // 2},{target_height // 2})}}" if is_title_cue else ""
+        joined_cue = title_override + r"\N".join(cue_lines)
         dialogue_lines.append(
             f"Dialogue: 0,{start_ass},{end_ass},Default,,0,0,{cue_mv},,{joined_cue}"
         )
@@ -1186,7 +1188,9 @@ def _render_cue_overlay_png(
         c_h = max(1, c_asc + c_desc)
         y = row_top + max(0, (nominal_h - c_h) // 2)
 
-        if align in (1, 4, 7):
+        if align == 5:
+            x = max(0, (width - tw) // 2)
+        elif align in (1, 4, 7):
             x = ml
         elif align in (3, 6, 9):
             x = max(12, width - mr - tw)
