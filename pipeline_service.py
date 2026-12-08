@@ -2567,7 +2567,7 @@ def write_section_srts(
         audio_path = audio_paths[index - 1] if audio_paths and index <= len(audio_paths) else None
         timings = page_timings(pages, float(entry["duration"]), audio_path=audio_path)
         blocks = [
-            f"{number}\n{_srt_time(start)} --> {_srt_time(end)}\n{page}"
+            f"{number}\n{_srt_time(start)} --> {_srt_time(end)}\n{_strip_trailing_period_per_line(page)}"
             for number, (page, (start, end)) in enumerate(zip(pages, timings), start=1)
         ]
         book_name, part_number = project_identity(project_dir)
