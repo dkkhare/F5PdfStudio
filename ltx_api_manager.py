@@ -460,11 +460,19 @@ def _set_job(worker_id: int, job_id: str) -> None:
 
 
 def _release_worker(worker_id: int) -> None:
+    """Clear the completed job even if a concurrent health check changed BUSY to OFFLINE.
+
+    A health-check failure must not leave current_job_id stuck forever: the next
+    successful health check treats any non-null job ID as active and would keep
+    the worker BUSY, preventing all future submissions.
+    """
     with _worker_db_lock, closing(_connect()) as db:
         db.execute(
             """
-            UPDATE ltx_api_workers SET status='FREE', current_job_id=NULL
-            WHERE id=? AND status='BUSY'
+            UPDATE ltx_api_workers
+            SET status=CASE WHEN status='OFFLINE' THEN 'OFFLINE' ELSE 'FREE' END,
+                current_job_id=NULL
+            WHERE id=?
             """,
             (int(worker_id),),
         )
