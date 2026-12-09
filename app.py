@@ -2217,6 +2217,7 @@ def start_remote_ltx23_video_generation(
 
     generation_pool = None
     generation_futures = {}
+    generation_staging_paths = {}
 
     def _run_ltx_section(index, section_text, raw_destination, audio_file):
         source = audio_file or (
@@ -2252,10 +2253,18 @@ def start_remote_ltx23_video_generation(
         if index in generation_futures:
             return
         raw_destination.parent.mkdir(parents=True, exist_ok=True)
-        if raw_destination.exists():
-            raw_destination.unlink()
+        # Keep prefetched downloads away from run_video_stage's per-section
+        # raw path: that loop clears the raw path immediately before invoking
+        # its generator callback. The callback moves this staging file into
+        # the expected raw path only after the future has completed.
+        staging_destination = raw_destination.with_name(
+            f"{raw_destination.stem}_queued{raw_destination.suffix}"
+        )
+        if staging_destination.exists():
+            staging_destination.unlink()
+        generation_staging_paths[index] = staging_destination
         generation_futures[index] = generation_pool.submit(
-            _run_ltx_section, index, section_text, raw_destination, audio_file
+            _run_ltx_section, index, section_text, staging_destination, audio_file
         )
         if status_notifier.get("notify"):
             status_notifier["notify"](
@@ -2302,7 +2311,16 @@ def start_remote_ltx23_video_generation(
             # The original file may have existed but failed checkpoint
             # validation; run_video_stage has moved it to video/previous.
             _schedule_ltx_section(index, section_text, destination, audio_file)
-        return generation_futures[index].result()
+        generation_futures[index].result()
+        staging_destination = generation_staging_paths[index]
+        if not staging_destination.is_file() or staging_destination.stat().st_size < 1000:
+            raise RuntimeError(
+                f"LTX worker finished section {index}, but its downloaded staging video is missing or incomplete."
+            )
+        if destination.exists():
+            destination.unlink()
+        staging_destination.replace(destination)
+        return str(destination)
 
     engine_name = f"ltx_api_{Path(workflow_name).stem}"
     label = f"{workflow_name} (LTX API worker pool)"
