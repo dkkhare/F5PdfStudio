@@ -2,14 +2,29 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import threading
+import time
+import uuid
 from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent
 OUTPUTS = ROOT / "outputs"
 OUTPUTS.mkdir(parents=True, exist_ok=True)
+
+# Serialize read/modify/write operations per project-state file. Gradio autosave,
+# stage callbacks and production workers can all update the same project at once.
+_state_locks_guard = threading.Lock()
+_state_locks: dict[str, threading.RLock] = {}
+
+
+def _path_lock(path: Path) -> threading.RLock:
+    key = str(path.resolve()).casefold()
+    with _state_locks_guard:
+        return _state_locks.setdefault(key, threading.RLock())
 
 
 def safe_folder_name(value: Any, fallback: str) -> str:
@@ -64,10 +79,33 @@ def _read_json(path: Path) -> dict:
 
 
 def _atomic_json(path: Path, value: dict) -> None:
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary.replace(path)
+    # A unique temp file prevents concurrent saves from overwriting each other's
+    # staging file. Retry Windows sharing/AV locks before reporting a real failure.
+    temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    lock = _path_lock(path)
+    with lock:
+        try:
+            temporary.write_text(
+                json.dumps(value, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            delay = 0.05
+            for attempt in range(8):
+                try:
+                    os.replace(str(temporary), str(path))
+                    return
+                except PermissionError:
+                    if attempt == 7:
+                        raise
+                    time.sleep(delay)
+                    delay = min(delay * 2, 0.8)
+        finally:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def list_existing_projects() -> list[str]:
@@ -246,10 +284,13 @@ def save_project_state(output_directory: Any, updates: dict) -> None:
     if not directory.exists():
         return
     state_file = directory / "project_state.json"
-    state = _read_json(state_file)
-    state.update({key: value for key, value in updates.items() if value is not None})
-    state["updated"] = __import__("time").strftime("%Y-%m-%d %H:%M:%S")
-    _atomic_json(state_file, state)
+    # Keep the complete read/merge/write transaction under the same per-file lock;
+    # otherwise simultaneous autosave and stage callbacks can lose each other's fields.
+    with _path_lock(state_file):
+        state = _read_json(state_file)
+        state.update({key: value for key, value in updates.items() if value is not None})
+        state["updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        _atomic_json(state_file, state)
 
 
 def _recover_generated_text(directory: Path, poetry_mode: bool) -> str:
