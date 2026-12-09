@@ -1457,6 +1457,10 @@ def _remote_video_sections(
     def call(index, text, raw, audio):
         return generator(index, text, raw, audio) if takes_audio else generator(index, text, raw)
 
+    # Preserve optional pre-dispatch support when adapting the engine callback.
+    if callable(getattr(generator, "prepare_generator", None)):
+        call.prepare_generator = generator.prepare_generator
+
     clear_video_control_flags()
     result = pipeline.run_video_stage(
         engine=str(engine), project_dir=project_dir, sections=sections, generator=call, settings=dict(settings),
@@ -2220,6 +2224,9 @@ def start_remote_ltx23_video_generation(
     generation_staging_paths = {}
 
     def _run_ltx_section(index, section_text, raw_destination, audio_file):
+        # Respect Pause/Stop for queued work before it reserves an API worker.
+        from video_service import _wait_for_video_controls
+        _wait_for_video_controls(None)
         source = audio_file or (
             Path(manual_audio_copy)
             if manual_audio_copy and Path(manual_audio_copy).is_file()
