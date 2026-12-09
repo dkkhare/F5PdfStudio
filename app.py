@@ -2267,9 +2267,18 @@ def start_remote_ltx23_video_generation(
         staging_destination = raw_destination.with_name(
             f"{raw_destination.stem}_queued{raw_destination.suffix}"
         )
+        generation_staging_paths[index] = staging_destination
+        # A complete queued download is a recovery checkpoint. Never delete it
+        # merely because the application was restarted or an earlier section failed.
+        if staging_destination.is_file() and staging_destination.stat().st_size >= 1000:
+            if status_notifier.get("notify"):
+                status_notifier["notify"](
+                    f"Recovered downloaded LTX video for section {index}/{len(sections)}; "
+                    "reusing it without another API request."
+                )
+            return
         if staging_destination.exists():
             staging_destination.unlink()
-        generation_staging_paths[index] = staging_destination
         generation_futures[index] = generation_pool.submit(
             _run_ltx_section, index, section_text, staging_destination, audio_file
         )
@@ -2300,10 +2309,20 @@ def start_remote_ltx23_video_generation(
                 max_workers=LTX_MAX_WORKERS,
                 thread_name_prefix="ltx-api-section",
             )
-        if index not in generation_futures:
-            _schedule_ltx_section(index, section_text, destination, audio_file)
-        generation_futures[index].result()
-        staging_destination = generation_staging_paths[index]
+        staging_destination = destination.with_name(
+            f"{destination.stem}_queued{destination.suffix}"
+        )
+        generation_staging_paths[index] = staging_destination
+        if not (
+            staging_destination.is_file()
+            and staging_destination.stat().st_size >= 1000
+        ):
+            if index not in generation_futures:
+                _schedule_ltx_section(index, section_text, destination, audio_file)
+            future = generation_futures.get(index)
+            if future is None:
+                raise RuntimeError(f"LTX section {index} was not queued and has no recoverable download.")
+            future.result()
         if not staging_destination.is_file() or staging_destination.stat().st_size < 1000:
             raise RuntimeError(
                 f"LTX worker finished section {index}, but its downloaded staging video is missing or incomplete."
