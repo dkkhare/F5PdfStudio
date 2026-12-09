@@ -2272,6 +2272,20 @@ def start_remote_ltx23_video_generation(
                 f"Concurrent worker slots: {LTX_MAX_WORKERS}; each slot is reused as soon as its download finishes."
             )
 
+    def prepare_ltx_jobs(jobs):
+        nonlocal generation_pool
+        if not jobs:
+            return
+        generation_pool = concurrent.futures.ThreadPoolExecutor(
+            max_workers=LTX_MAX_WORKERS,
+            thread_name_prefix="ltx-api-section",
+        )
+        # run_video_stage supplies only sections that are not already complete
+        # in its matching checkpoint. Queue them all so a freed worker can
+        # immediately take the next section while other workers keep rendering.
+        for index, section_text, raw_destination, audio_file in jobs:
+            _schedule_ltx_section(index, section_text, raw_destination, audio_file)
+
     def generate_one(index, section_text, destination, audio_file):
         nonlocal generation_pool
         if generation_pool is None:
@@ -2279,37 +2293,7 @@ def start_remote_ltx23_video_generation(
                 max_workers=LTX_MAX_WORKERS,
                 thread_name_prefix="ltx-api-section",
             )
-            # Fill the worker pool immediately. The executor starts the next
-            # queued section as soon as any worker's result has downloaded.
-            for queued_index in range(index, len(sections) + 1):
-                section_destination = pipeline.video_section_path(project_dir, queued_index)
-                if section_destination.is_file():
-                    # A valid checkpointed original is already complete. If it
-                    # is stale, run_video_stage moves it aside before this index
-                    # reaches generate_one, and it will then be scheduled below.
-                    continue
-                queued_audio = pipeline.find_audio_section(project_dir, queued_index)
-                if queued_audio and Path(str(queued_audio)).is_file():
-                    try:
-                        queued_audio_seconds = float(
-                            pipeline.probe_media(queued_audio).get("duration") or 0.0
-                        )
-                    except Exception:
-                        queued_audio_seconds = 0.0
-                    if 0.0 < queued_audio_seconds < float(pipeline.SHORT_AUDIO_MAX_SECONDS):
-                        # These sections are handled by the local orange-title path.
-                        continue
-                raw_destination = destination.parent / f"{section_destination.stem}_raw.mp4"
-                _schedule_ltx_section(
-                    queued_index,
-                    sections[queued_index - 1],
-                    raw_destination,
-                    queued_audio,
-                )
-
         if index not in generation_futures:
-            # The original file may have existed but failed checkpoint
-            # validation; run_video_stage has moved it to video/previous.
             _schedule_ltx_section(index, section_text, destination, audio_file)
         generation_futures[index].result()
         staging_destination = generation_staging_paths[index]
@@ -2322,6 +2306,7 @@ def start_remote_ltx23_video_generation(
         staging_destination.replace(destination)
         return str(destination)
 
+    generate_one.prepare_generator = prepare_ltx_jobs
     engine_name = f"ltx_api_{Path(workflow_name).stem}"
     label = f"{workflow_name} (LTX API worker pool)"
 
