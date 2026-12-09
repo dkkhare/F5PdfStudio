@@ -2943,8 +2943,11 @@ def burn_and_combine_existing_videos(
             )
         logo_asset = assets_dir / f"logo_clean_{source.stem}.png"
         labels_asset = assets_dir / f"bottom_labels_{source.stem}.png"
+        audio_path = find_audio_section(directory, section_index)
+        audio_stamp = file_stamp(Path(str(audio_path))) if audio_path else None
         signature_payload = {
             "source": file_stamp(source),
+            "audio": audio_stamp,
             "srt": file_stamp(reviewed_srt),
             "ass": file_stamp(reviewed_ass),
             "logo": file_stamp(logo_asset),
@@ -2993,7 +2996,6 @@ def burn_and_combine_existing_videos(
             message=message,
         )
         notify(message, position - 1)
-        audio_path = find_audio_section(directory, section_index)
         result = finalize_section_video(
             source,
             destination,
