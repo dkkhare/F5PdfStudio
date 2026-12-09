@@ -1502,11 +1502,25 @@ def _video_outputs(result):
 
 def _video_status_text(label, result, extra=""):
     clips = result.get("final_clips") or []
+    status = str(result.get("status") or "completed").lower()
+    if status == "stopped":
+        status_label = "stopped after the current section (checkpoint saved)"
+    elif status == "partial":
+        status_label = "partially completed; successful downloads and assets were preserved"
+    else:
+        status_label = "completed"
     text = (
-        f"{label} {'stopped after the current section (checkpoint saved)' if result['status'] == 'stopped' else 'completed'}."
+        f"{label} {status_label}."
         f"\nCompleted sections: {result['completed_sections']}/{result['total_sections']}"
         f"\nOriginal section videos: {result.get('output_directory', '')}/sections  (clean MP4s; overlays are separate reviewable assets)"
     )
+    failed_sections = result.get("failed_sections") or []
+    if failed_sections:
+        text += "\nFailed sections (run Generate / Resume to retry):"
+        text += "\n" + "\n".join(
+            f"  Section {item.get('section', '?')} — {item.get('stage', 'processing')}: {str(item.get('error', 'Unknown error'))[:240]}"
+            for item in failed_sections[:12]
+        )
     if clips:
         text += "\nProcessed combined clips (sections are never cut):\n" + "\n".join(
             f"  {Path(c['path']).name}  sections {c['sections'][0]}-{c['sections'][-1]}  {c['seconds'] / 60:.1f} min" for c in clips
