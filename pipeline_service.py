@@ -2862,6 +2862,27 @@ def burn_and_combine_existing_videos(
         ),
         key=lambda file: int(re.search(r"_(\d+)\.mp4$", file.name).group(1)),
     )
+    # The first poetry title section can be rendered locally as the orange
+    # short-audio card (<5 seconds). Explicitly pin that special title asset
+    # to the beginning of every combine, before the numbered poem sections.
+    title_candidates = []
+    for candidate in raw_files:
+        candidate_match = re.search(r"_(\d+)\.mp4$", candidate.name)
+        candidate_index = int(candidate_match.group(1)) if candidate_match else -1
+        candidate_entry = (checkpoint.get("sections") or {}).get(str(candidate_index)) or {}
+        try:
+            candidate_duration = float(candidate_entry.get("duration") or probe_media(candidate).get("duration") or 0.0)
+        except Exception:
+            candidate_duration = 0.0
+        if (
+            candidate_index == 1
+            and candidate_entry.get("engine") == "short_audio_orange_local"
+            and 0.0 < candidate_duration < 5.0
+        ):
+            title_candidates.append(candidate)
+    if title_candidates:
+        title_video = title_candidates[0]
+        raw_files = [title_video] + [file for file in raw_files if file != title_video]
     if not raw_files:
         raise RuntimeError(f"No original section videos were found in {section_dir}.")
     checkpoint_sections = checkpoint.get("sections") or {}
