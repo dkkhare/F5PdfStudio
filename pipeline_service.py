@@ -2291,6 +2291,29 @@ def run_video_stage(
                 continue
         break
 
+    # Optional remote generators can pre-dispatch all unfinished sections.
+    # This lets a worker receive the next queued section immediately after
+    # its previous result has been downloaded, without changing local engines.
+    prepare_generator = getattr(generator, "prepare_generator", None)
+    if callable(prepare_generator):
+        pending_jobs = []
+        for pending_index, pending_text in enumerate(sections, start=1):
+            pending_destination = video_section_path(directory, pending_index)
+            if pending_index in completed and pending_destination.is_file():
+                continue
+            pending_audio = audio_files[pending_index - 1]
+            if pending_audio and Path(str(pending_audio)).is_file():
+                try:
+                    pending_audio_seconds = float(probe_media(pending_audio).get("duration") or 0.0)
+                except Exception:
+                    pending_audio_seconds = 0.0
+                if 0.0 < pending_audio_seconds < SHORT_AUDIO_MAX_SECONDS:
+                    continue
+            pending_raw = work_dir / f"{pending_destination.stem}_raw.mp4"
+            pending_jobs.append((pending_index, str(pending_text), pending_raw, pending_audio))
+        if pending_jobs:
+            prepare_generator(pending_jobs)
+
     state_lock = threading.RLock()
     warnings: list[str] = []
 
