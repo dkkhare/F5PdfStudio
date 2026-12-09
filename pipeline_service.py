@@ -2895,15 +2895,23 @@ def burn_and_combine_existing_videos(
         candidate_match = re.search(r"_(\d+)\.mp4$", candidate.name)
         candidate_index = int(candidate_match.group(1)) if candidate_match else -1
         candidate_entry = (checkpoint.get("sections") or {}).get(str(candidate_index)) or {}
+        candidate_audio = find_audio_section(directory, candidate_index) if candidate_index > 0 else None
         try:
-            candidate_duration = float(candidate_entry.get("duration") or probe_media(candidate).get("duration") or 0.0)
+            candidate_audio_duration = (
+                float(probe_media(candidate_audio).get("duration") or 0.0)
+                if candidate_audio and Path(str(candidate_audio)).is_file()
+                else 0.0
+            )
         except Exception:
-            candidate_duration = 0.0
+            candidate_audio_duration = 0.0
         if (
             candidate_index == 1
             and candidate_entry.get("engine") == "short_audio_orange_local"
-            and 0.0 < candidate_duration < 5.0
+            and 0.0 < candidate_audio_duration < SHORT_AUDIO_MAX_SECONDS
         ):
+            # The orange title card intentionally includes lead/tail padding,
+            # so its MP4 duration can exceed five seconds. Identify it by the
+            # source audio duration, not by the padded video duration.
             title_candidates.append(candidate)
     if title_candidates:
         title_video = title_candidates[0]
