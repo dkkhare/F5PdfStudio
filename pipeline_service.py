@@ -2316,6 +2316,7 @@ def run_video_stage(
 
     state_lock = threading.RLock()
     warnings: list[str] = []
+    failures: list[dict[str, Any]] = []
 
     def save(status: str, extra: Optional[dict] = None) -> dict:
         with state_lock:
@@ -2421,7 +2422,13 @@ def run_video_stage(
             # Re-check any completed background burn tasks and propagate errors immediately
             for b_idx, fut in list(burn_futures.items()):
                 if fut.done():
-                    fut.result()
+                    try:
+                        fut.result()
+                    except Exception as exc:
+                        failure = {"section": b_idx, "stage": "asset_preparation", "error": str(exc)}
+                        failures.append(failure)
+                        save("partial", {"failed_sections": failures})
+                        say(f"Section {b_idx}/{total} asset preparation failed: {exc}")
                     del burn_futures[b_idx]
 
             destination = video_section_path(directory, index)
@@ -2506,13 +2513,21 @@ def run_video_stage(
             except stop_exceptions:
                 raise
             except Exception as exc:
-                for fut in burn_futures.values():
-                    fut.cancel()
-                burn_executor.shutdown(wait=False)
-                save("failed", {"failed_section": index, "error": str(exc)})
-                update_stage(directory, "video", "failed", done=len(completed), total=total, engine=engine,
-                             message=f"Failed at section {index}/{total}: {str(exc)[:200]}")
-                raise
+                failure = {"section": index, "stage": "generation_or_download", "error": str(exc)}
+                failures.append(failure)
+                save("partial", {
+                    "failed_section": index,
+                    "error": str(exc),
+                    "failed_sections": failures,
+                    "current_section": index,
+                    "current_action": "failed; continuing other queued sections",
+                })
+                update_stage(
+                    directory, "video", "partial", done=len(completed), total=total, engine=engine,
+                    message=f"Section {index}/{total} failed; continuing other queued sections: {str(exc)[:180]}",
+                )
+                say(f"Section {index}/{total} failed; other queued sections will continue: {exc}")
+                continue
 
             check(after_section=True)
 
@@ -2523,10 +2538,12 @@ def run_video_stage(
                 try:
                     fut.result()
                 except Exception as exc:
-                    save("failed", {"failed_section": b_idx, "error": str(exc)})
-                    update_stage(directory, "video", "failed", done=len(completed), total=total, engine=engine,
-                                 message=f"Failed burning section {b_idx}/{total}: {str(exc)[:200]}")
-                    raise
+                    failure = {"section": b_idx, "stage": "asset_preparation", "error": str(exc)}
+                    failures.append(failure)
+                    save("partial", {"failed_sections": failures})
+                    update_stage(directory, "video", "partial", done=len(completed), total=total, engine=engine,
+                                 message=f"Asset preparation failed for section {b_idx}/{total}: {str(exc)[:180]}")
+                    say(f"Section {b_idx}/{total} asset preparation failed: {exc}")
     except stop_exceptions:
         stopped = True
         # Allow any already-downloaded raw clips currently burning in background to finish saving cleanly
@@ -2605,22 +2622,30 @@ def run_video_stage(
 
     ordered = [completed[i] for i in sorted(completed)]
     final_clips: list[dict] = []
-    if not stopped and len(completed) == total and total:
+    if not stopped and len(completed) == total and total and not failures:
         update_stage(directory, "video", "completed", done=total, total=total, engine=engine,
                      message=f"All {total} original section videos saved; SRT, ASS and overlay PNG assets are ready.")
         update_stage(directory, "combine", "not started", done=0, total=total, engine=engine,
                      message="Ready. Review the subtitle assets, then click Burn and Combine.")
         say("Original videos and reviewable subtitle/overlay assets are ready. Click Burn and Combine when satisfied.", total)
+    elif failures and not stopped:
+        failed_numbers = sorted({int(item.get("section", 0)) for item in failures if item.get("section")})
+        update_stage(
+            directory, "video", "partial", done=len(completed), total=total, engine=engine,
+            message=f"Saved {len(completed)}/{total} sections. Failed sections: {failed_numbers[:30]}. Run again to retry missing sections.",
+        )
+        say(f"Video generation partially completed: {len(completed)}/{total} sections saved; {len(failures)} error(s). Successful downloads and assets have been preserved.")
     elif stopped:
         update_stage(directory, "video", "stopped", done=len(completed), total=total, engine=engine,
                      message=f"Stopped after section {max(completed) if completed else 0}/{total}. Run again to resume.")
-    save("stopped" if stopped else "completed", {
+    final_status = "stopped" if stopped else ("partial" if failures else "completed")
+    save(final_status, {
         "final_clips": final_clips, "final_video": None,
         "subtitle_file": subtitle_file, "subtitle_files": subtitle_files,
-        "asset_files": asset_files,
+        "asset_files": asset_files, "failed_sections": failures,
     })
     return {
-        "status": "stopped" if stopped else "completed",
+        "status": final_status,
         "completed_sections": len(completed),
         "total_sections": total,
         "section_videos": [e["path"] for e in ordered],
