@@ -2972,10 +2972,11 @@ def burn_and_combine_existing_videos(
         )
 
         if not overwrite_existing and (existing_output_matches or legacy_processed_file):
-            duration = float(probe_media(destination).get("duration") or 0.0)
-            if duration <= 0:
-                existing_output_matches = False
-            else:
+            try:
+                duration = float(probe_media(destination).get("duration") or 0.0)
+            except Exception:
+                duration = 0.0
+            if duration > 0:
                 processed_files.append(destination)
                 durations.append(duration)
                 skipped_count += 1
@@ -2996,28 +2997,37 @@ def burn_and_combine_existing_videos(
             message=message,
         )
         notify(message, position - 1)
-        result = finalize_section_video(
-            source,
-            destination,
-            str(sections[section_index - 1]),
-            audio_path=audio_path,
-            mux_audio=mux_audio,
-            burn=burn_subtitles,
-            width=width,
-            height=height,
-            fps=fps,
-            font_name=font_name,
-            font_size=font_size,
-            poetry=poetry,
-            poetry_mode=poetry,
-            book_name=book_name,
-            author_name=author_name,
-            work_dir=assets_dir,
-            upscale_4k=upscale_4k,
-            freeze_after_audio=True,
-            prepared_srt_path=reviewed_srt,
-            prepared_ass_path=reviewed_ass,
-        )
+        try:
+            result = finalize_section_video(
+                source,
+                destination,
+                str(sections[section_index - 1]),
+                audio_path=audio_path,
+                mux_audio=mux_audio,
+                burn=burn_subtitles,
+                width=width,
+                height=height,
+                fps=fps,
+                font_name=font_name,
+                font_size=font_size,
+                poetry=poetry,
+                poetry_mode=poetry,
+                book_name=book_name,
+                author_name=author_name,
+                work_dir=assets_dir,
+                upscale_4k=upscale_4k,
+                freeze_after_audio=True,
+                prepared_srt_path=reviewed_srt,
+                prepared_ass_path=reviewed_ass,
+            )
+        except Exception as exc:
+            failed_message = f"Burn failed at section {position}/{len(raw_files)} ({source.name}): {exc}"
+            update_stage(
+                directory, "combine", "failed", done=position - 1, total=len(raw_files),
+                message=failed_message,
+            )
+            notify(failed_message, position - 1)
+            raise
         processed_files.append(destination)
         durations.append(float(result["duration"]))
         manifest_sections[source.name] = {
