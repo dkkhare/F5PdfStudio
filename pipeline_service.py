@@ -2955,14 +2955,20 @@ def burn_and_combine_existing_videos(
             json.dumps(signature_payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
         ).hexdigest()
         saved_burn = manifest_sections.get(source.name) or {}
+        existing_processed_file = (
+            destination.is_file() and destination.stat().st_size >= 1000
+        )
+        # Before this checkpoint was introduced, processed outputs had no
+        # manifest entry. Treat those existing files as already burned when
+        # the user explicitly chooses not to overwrite them.
+        legacy_processed_file = existing_processed_file and not saved_burn
         existing_output_matches = (
-            destination.is_file()
-            and destination.stat().st_size >= 1000
+            existing_processed_file
             and saved_burn.get("signature") == signature
             and saved_burn.get("output") == file_stamp(destination)
         )
 
-        if not overwrite_existing and existing_output_matches:
+        if not overwrite_existing and (existing_output_matches or legacy_processed_file):
             duration = float(probe_media(destination).get("duration") or 0.0)
             if duration <= 0:
                 existing_output_matches = False
