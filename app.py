@@ -2800,8 +2800,10 @@ with gr.Blocks(title="MandirStudio — Book Production Studio", elem_id="f5pdfst
             "## Select a video engine. Only the settings of the selected engine are shown.\n"
             "For every section the section **audio** is sent to the video tool and the generated original MP4 is saved unchanged "
             "in the project's `video/sections` folder. SRT, ASS, logo and bottom-label PNG assets are prepared separately for review. "
-            "After reviewing them, click **Burn and Combine** to process every original video and combine the processed clips "
-            "within the maximum duration below; a section is never cut."
+            "After reviewing them, click **Burn and Combine** to process the original videos and combine the processed clips "
+            "within the maximum duration below; a section is never cut. You will be asked whether to overwrite existing processed "
+            "videos. Choosing No reuses already burned videos and burns only the remaining or outdated sections; choosing Yes "
+            "burns every section again. Burn progress is reported section by section."
         )
         video_engine = gr.Dropdown(choices=[("SadTalker — local", "sadtalker"), ("Wan2.2 — Colab", "wan2.2"), ("LTX-2.5 — Colab", "ltx2.5"), ("LTX-2.3 / LTX-2.5 Pose — LTX API worker pool", "ltx2.3")], value="sadtalker", label="Video engine")
         ltx_workers_timer = gr.Timer(30) if hasattr(gr, "Timer") else None
