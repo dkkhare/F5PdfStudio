@@ -2785,8 +2785,10 @@ def burn_and_combine_existing_videos(
     project_dir: Any,
     max_clip_seconds: float = DEFAULT_MAX_CLIP_SECONDS,
     transition_type: str = "Crossfade",
+    overwrite_existing: bool = True,
+    progress_callback: Optional[Callable[..., Any]] = None,
 ) -> dict:
-    """Re-burn every clean original section video, overwrite processed outputs, then combine."""
+    """Burn clean originals, optionally resume valid processed sections, then combine."""
     directory = Path(str(project_dir)).expanduser()
     video_dir = video_directory(directory)
     section_dir = video_section_directory(directory)
@@ -2794,6 +2796,24 @@ def burn_and_combine_existing_videos(
     assets_dir = video_dir / "assets"
     processed_dir.mkdir(parents=True, exist_ok=True)
     assets_dir.mkdir(parents=True, exist_ok=True)
+
+    def notify(message: str, done: int) -> None:
+        if progress_callback:
+            try:
+                progress_callback(str(message), int(done), len(raw_files))
+            except TypeError:
+                try:
+                    progress_callback(str(message))
+                except Exception:
+                    pass
+            except Exception:
+                pass
+
+    def file_stamp(path: Path) -> dict:
+        if not path.is_file():
+            return {"name": path.name, "missing": True}
+        stat = path.stat()
+        return {"name": path.name, "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
 
     state = _read_json(directory / "project_state.json")
     checkpoint = _read_json(video_dir / "video_checkpoint.json")
@@ -2832,10 +2852,6 @@ def burn_and_combine_existing_videos(
         if saved_path is not None and not saved_path.is_absolute():
             saved_path = directory / saved_path
 
-        # Projects may be moved to another drive/folder after generation. If the
-        # checkpoint still identifies this exact section filename as an unburned
-        # original, but its old absolute path no longer exists, safely rebase the
-        # checkpoint path to the matching file in the current project's sections/.
         if (
             saved_entry
             and not bool(saved_entry.get("burned", True))
@@ -2882,11 +2898,34 @@ def burn_and_combine_existing_videos(
     poetry = book_type.casefold() == "poetry"
     burn_subtitles = bool(state.get("burn_subtitles", settings.get("burn", True)) or poetry)
     mux_audio = bool(settings.get("mux_audio", False))
+    fps = int(settings.get("fps") or DEFAULT_VIDEO_FPS)
+    manifest_path = video_dir / "burn_checkpoint.json"
+    manifest = _read_json(manifest_path)
+    manifest_sections = manifest.setdefault("sections", {})
+    burn_settings = {
+        "width": width, "height": height, "upscale_4k": upscale_4k,
+        "font_name": font_name, "font_size": font_size, "fps": fps,
+        "poetry": poetry, "burn_subtitles": burn_subtitles, "mux_audio": mux_audio,
+        "book_name": book_name, "author_name": author_name,
+        "freeze_after_audio": True,
+    }
 
-    update_stage(directory, "combine", "running", done=0, total=len(raw_files),
-                 message="Burning every original section video into video/processed.")
+    update_stage(
+        directory, "combine", "running", done=0, total=len(raw_files),
+        message=("Checking existing burned videos before processing." if not overwrite_existing
+                 else "Preparing to overwrite and burn every original section video."),
+    )
+    notify(
+        f"Starting Burn and Combine: {len(raw_files)} section videos. "
+        + ("Existing valid burns will be kept; only missing or outdated videos will be burned."
+           if not overwrite_existing else "All processed section videos will be overwritten."),
+        0,
+    )
     processed_files: list[Path] = []
     durations: list[float] = []
+    burned_count = 0
+    skipped_count = 0
+
     for position, source in enumerate(raw_files, start=1):
         match_index = re.search(r"_(\d+)\.mp4$", source.name)
         section_index = int(match_index.group(1))
@@ -2902,6 +2941,52 @@ def burn_and_combine_existing_videos(
                 f"Review assets are missing for {source.name}. Run Generate / Resume Video "
                 "to prepare its SRT and ASS before clicking Burn and Combine."
             )
+        logo_asset = assets_dir / f"logo_clean_{source.stem}.png"
+        labels_asset = assets_dir / f"bottom_labels_{source.stem}.png"
+        signature_payload = {
+            "source": file_stamp(source),
+            "srt": file_stamp(reviewed_srt),
+            "ass": file_stamp(reviewed_ass),
+            "logo": file_stamp(logo_asset),
+            "bottom_labels": file_stamp(labels_asset),
+            "settings": burn_settings,
+        }
+        signature = hashlib.sha256(
+            json.dumps(signature_payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        saved_burn = manifest_sections.get(source.name) or {}
+        existing_output_matches = (
+            destination.is_file()
+            and destination.stat().st_size >= 1000
+            and saved_burn.get("signature") == signature
+            and saved_burn.get("output") == file_stamp(destination)
+        )
+
+        if not overwrite_existing and existing_output_matches:
+            duration = float(probe_media(destination).get("duration") or 0.0)
+            if duration <= 0:
+                existing_output_matches = False
+            else:
+                processed_files.append(destination)
+                durations.append(duration)
+                skipped_count += 1
+                message = (
+                    f"Kept existing burned video {position}/{len(raw_files)}: {destination.name} "
+                    f"({skipped_count} kept, {burned_count} newly burned)."
+                )
+                update_stage(
+                    directory, "combine", "running", done=position, total=len(raw_files),
+                    message=message,
+                )
+                notify(message, position)
+                continue
+
+        message = f"Burning section video {position}/{len(raw_files)}: {source.name}"
+        update_stage(
+            directory, "combine", "running", done=position - 1, total=len(raw_files),
+            message=message,
+        )
+        notify(message, position - 1)
         audio_path = find_audio_section(directory, section_index)
         result = finalize_section_video(
             source,
@@ -2912,7 +2997,7 @@ def burn_and_combine_existing_videos(
             burn=burn_subtitles,
             width=width,
             height=height,
-            fps=int(settings.get("fps") or DEFAULT_VIDEO_FPS),
+            fps=fps,
             font_name=font_name,
             font_size=font_size,
             poetry=poetry,
@@ -2927,11 +3012,36 @@ def burn_and_combine_existing_videos(
         )
         processed_files.append(destination)
         durations.append(float(result["duration"]))
+        manifest_sections[source.name] = {
+            "signature": signature,
+            "source": str(source),
+            "output": file_stamp(destination),
+            "duration": float(result["duration"]),
+            "completed": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        manifest["version"] = 1
+        manifest["updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        _atomic_json(manifest_path, manifest)
+        burned_count += 1
+        message = (
+            f"Burned section {position}/{len(raw_files)}: {destination.name} "
+            f"({burned_count} newly burned, {skipped_count} kept)."
+        )
         update_stage(
             directory, "combine", "running", done=position, total=len(raw_files),
-            message=f"Burned section {position}/{len(raw_files)}: {destination.name}",
+            message=message,
         )
+        notify(message, position)
 
+    message = (
+        f"Combining {len(processed_files)} processed section videos "
+        f"({burned_count} newly burned, {skipped_count} reused) using {transition_type}."
+    )
+    update_stage(
+        directory, "combine", "running", done=len(raw_files), total=len(raw_files),
+        message=message,
+    )
+    notify(message, len(raw_files))
     clips = combine_clips(
         processed_files,
         processed_dir,
@@ -2941,18 +3051,24 @@ def burn_and_combine_existing_videos(
         transition_type=transition_type,
         transition_seconds=1.0,
     )
-    update_stage(
-        directory, "combine", "completed", done=len(clips), total=len(clips),
-        message=f"Burned all {len(processed_files)} section videos and created {len(clips)} combined clip(s) in {processed_dir}.",
+    final_message = (
+        f"Burn and Combine completed: {burned_count} section video(s) burned, "
+        f"{skipped_count} existing video(s) reused, and {len(clips)} combined clip(s) created in {processed_dir}."
     )
+    update_stage(
+        directory, "combine", "completed", done=len(raw_files), total=len(raw_files),
+        message=final_message,
+    )
+    notify(final_message, len(raw_files))
     return {
         "final_clips": clips,
         "final_video": clips[0]["path"] if clips else None,
         "section_videos": [str(file) for file in raw_files],
         "processed_section_videos": [str(file) for file in processed_files],
         "output_directory": str(processed_dir),
+        "burned_section_count": burned_count,
+        "skipped_section_count": skipped_count,
     }
-
 
 def combine_existing_videos(project_dir: Any, max_clip_seconds: float = DEFAULT_MAX_CLIP_SECONDS, transition_type: str = "Crossfade") -> dict:
     """Backward-compatible entry point; now burns all originals before combining."""
