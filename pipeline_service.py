@@ -2654,6 +2654,7 @@ def run_video_stage(
         "subtitle_file": subtitle_file,
         "subtitle_files": subtitle_files,
         "asset_files": asset_files,
+        "failed_sections": failures,
         "checkpoint_file": str(checkpoint_file),
         "output_directory": str(video_dir),
         "warnings": warnings,
