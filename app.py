@@ -2262,8 +2262,8 @@ def start_remote_ltx23_video_generation(
         raw_destination.parent.mkdir(parents=True, exist_ok=True)
         # Keep prefetched downloads away from run_video_stage's per-section
         # raw path: that loop clears the raw path immediately before invoking
-        # its generator callback. The callback moves this staging file into
-        # the expected raw path only after the future has completed.
+        # its generator callback. The callback promotes this staging file only
+        # after its future has completed.
         staging_destination = raw_destination.with_name(
             f"{raw_destination.stem}_queued{raw_destination.suffix}"
         )
@@ -2296,9 +2296,8 @@ def start_remote_ltx23_video_generation(
             max_workers=LTX_MAX_WORKERS,
             thread_name_prefix="ltx-api-section",
         )
-        # run_video_stage supplies only sections that are not already complete
-        # in its matching checkpoint. Queue them all so a freed worker can
-        # immediately take the next section while other workers keep rendering.
+        # Dispatch the pending section list once. Executor slots are reused as
+        # soon as each task has downloaded its result and released its worker.
         for index, section_text, raw_destination, audio_file in jobs:
             _schedule_ltx_section(index, section_text, raw_destination, audio_file)
 
@@ -2313,15 +2312,15 @@ def start_remote_ltx23_video_generation(
             f"{destination.stem}_queued{destination.suffix}"
         )
         generation_staging_paths[index] = staging_destination
-        if not (
-            staging_destination.is_file()
-            and staging_destination.stat().st_size >= 1000
+        future = generation_futures.get(index)
+        if future is None and not (
+            staging_destination.is_file() and staging_destination.stat().st_size >= 1000
         ):
-            if index not in generation_futures:
-                _schedule_ltx_section(index, section_text, destination, audio_file)
+            _schedule_ltx_section(index, section_text, destination, audio_file)
             future = generation_futures.get(index)
-            if future is None:
-                raise RuntimeError(f"LTX section {index} was not queued and has no recoverable download.")
+        # Always wait for a task submitted in this run before touching its
+        # staging file; otherwise a concurrent write could be promoted early.
+        if future is not None:
             future.result()
         if not staging_destination.is_file() or staging_destination.stat().st_size < 1000:
             raise RuntimeError(
