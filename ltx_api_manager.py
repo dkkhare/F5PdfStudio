@@ -359,9 +359,19 @@ def check_workers() -> str:
         worker_id = int(worker["id"])
         with _worker_db_lock, closing(_connect()) as db:
             row = db.execute(
-                "SELECT base_url, api_key FROM ltx_api_workers WHERE id = ?", (worker_id,)
+                "SELECT base_url, api_key, status, current_job_id FROM ltx_api_workers WHERE id = ?",
+                (worker_id,),
             ).fetchone()
         if not row:
+            continue
+        # A worker executing a submitted job is not health-probed. Some ComfyUI
+        # workers temporarily stop answering /health under GPU load; marking
+        # them OFFLINE (or deleting them after repeated checks) can strand a
+        # valid in-flight job and starve the worker pool.
+        if row["status"] == "BUSY" or row["current_job_id"]:
+            messages.append(
+                f"Worker {worker_id}: BUSY (job {str(row['current_job_id'] or 'submitting')[:18]}); health check skipped."
+            )
             continue
         try:
             response = requests.get(
@@ -500,7 +510,16 @@ def _wait_for_worker(workflow_kind: str, wait_seconds: int, on_status=None) -> d
             return worker
         now = time.monotonic()
         if now >= deadline:
-            raise TimeoutError("No registered LTX API worker became free before the wait timeout.")
+            snapshot = list_workers()
+            worker_states = "; ".join(
+                f"worker {item['id']}={item['status']}"
+                + (f" (job {str(item.get('current_job_id'))[:18]})" if item.get("current_job_id") else "")
+                for item in snapshot
+            ) or "no workers registered"
+            raise TimeoutError(
+                "No registered LTX API worker became free before the wait timeout. "
+                f"Required workflow: {workflow_kind}. Worker states: {worker_states}."
+            )
         if now - last_check >= 30:
             check_workers()
             if not list_workers():
