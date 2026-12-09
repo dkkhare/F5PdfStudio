@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import queue
+import concurrent.futures
 import hashlib
 import html
 import json
@@ -108,6 +109,7 @@ from remote_colab_service import (
 )
 
 from ltx_api_manager import (
+    MAX_WORKERS as LTX_MAX_WORKERS,
     register_worker as register_ltx_api_worker,
     workers_markdown as ltx_workers_markdown,
     check_workers as check_ltx_api_workers,
@@ -2213,8 +2215,15 @@ def start_remote_ltx23_video_generation(
     base_prompt = str(ltx23_prompt or "").strip()
     status_notifier = {"notify": None}
 
-    def generate_one(index, _section_text, destination, audio_file):
-        source = audio_file or (Path(manual_audio_copy) if manual_audio_copy and Path(manual_audio_copy).is_file() else None)
+    generation_pool = None
+    generation_futures = {}
+
+    def _run_ltx_section(index, section_text, raw_destination, audio_file):
+        source = audio_file or (
+            Path(manual_audio_copy)
+            if manual_audio_copy and Path(manual_audio_copy).is_file()
+            else None
+        )
         if source is None:
             raise RuntimeError(f"No audio for section {index}. Generate the audio first (Tab 4).")
 
@@ -2234,7 +2243,66 @@ def start_remote_ltx23_video_generation(
                 ),
             )
 
-        pipeline.generate_in_pieces(render, destination, Path(source), max_piece, destination.parent, destination.stem)
+        return pipeline.generate_in_pieces(
+            render, raw_destination, Path(source), max_piece,
+            raw_destination.parent, raw_destination.stem,
+        )
+
+    def _schedule_ltx_section(index, section_text, raw_destination, audio_file):
+        if index in generation_futures:
+            return
+        raw_destination.parent.mkdir(parents=True, exist_ok=True)
+        if raw_destination.exists():
+            raw_destination.unlink()
+        generation_futures[index] = generation_pool.submit(
+            _run_ltx_section, index, section_text, raw_destination, audio_file
+        )
+        if status_notifier.get("notify"):
+            status_notifier["notify"](
+                f"Queued LTX section {index}/{len(sections)}. "
+                f"Concurrent worker slots: {LTX_MAX_WORKERS}; each slot is reused as soon as its download finishes."
+            )
+
+    def generate_one(index, section_text, destination, audio_file):
+        nonlocal generation_pool
+        if generation_pool is None:
+            generation_pool = concurrent.futures.ThreadPoolExecutor(
+                max_workers=LTX_MAX_WORKERS,
+                thread_name_prefix="ltx-api-section",
+            )
+            # Fill the worker pool immediately. The executor starts the next
+            # queued section as soon as any worker's result has downloaded.
+            for queued_index in range(index, len(sections) + 1):
+                section_destination = pipeline.video_section_path(project_dir, queued_index)
+                if section_destination.is_file():
+                    # A valid checkpointed original is already complete. If it
+                    # is stale, run_video_stage moves it aside before this index
+                    # reaches generate_one, and it will then be scheduled below.
+                    continue
+                queued_audio = pipeline.find_audio_section(project_dir, queued_index)
+                if queued_audio and Path(str(queued_audio)).is_file():
+                    try:
+                        queued_audio_seconds = float(
+                            pipeline.probe_media(queued_audio).get("duration") or 0.0
+                        )
+                    except Exception:
+                        queued_audio_seconds = 0.0
+                    if 0.0 < queued_audio_seconds < float(pipeline.SHORT_AUDIO_MAX_SECONDS):
+                        # These sections are handled by the local orange-title path.
+                        continue
+                raw_destination = destination.parent / f"{section_destination.stem}_raw.mp4"
+                _schedule_ltx_section(
+                    queued_index,
+                    sections[queued_index - 1],
+                    raw_destination,
+                    queued_audio,
+                )
+
+        if index not in generation_futures:
+            # The original file may have existed but failed checkpoint
+            # validation; run_video_stage has moved it to video/previous.
+            _schedule_ltx_section(index, section_text, destination, audio_file)
+        return generation_futures[index].result()
 
     engine_name = f"ltx_api_{Path(workflow_name).stem}"
     label = f"{workflow_name} (LTX API worker pool)"
@@ -2243,14 +2311,20 @@ def start_remote_ltx23_video_generation(
         status_notifier["notify"] = notify
         notify(
             "LTX API generation configured. Poem text is not sent. "
-            "The section audio is uploaded; only an optional visual prompt is included."
+            "The section audio is uploaded; only an optional visual prompt is included. "
+            f"Up to {LTX_MAX_WORKERS} section requests are dispatched concurrently; "
+            "a freed worker receives the next queued section immediately after its video download."
         )
-        return _remote_video_sections(
-            engine=engine_name, project_dir=project_dir, sections=sections, settings=settings, generator=generate_one,
-            mux_audio=False, require_audio=not manual_audio_copy, burn=burn_text, resolution=output_resolution,
-            font_name=subtitle_font, font_size=subtitle_font_size, max_clip_minutes=max_clip_minutes,
-            book_name=str(book_name or ""), author_name=str(author_name or ""), notify=notify,
-        )
+        try:
+            return _remote_video_sections(
+                engine=engine_name, project_dir=project_dir, sections=sections, settings=settings, generator=generate_one,
+                mux_audio=False, require_audio=not manual_audio_copy, burn=burn_text, resolution=output_resolution,
+                font_name=subtitle_font, font_size=subtitle_font_size, max_clip_minutes=max_clip_minutes,
+                book_name=str(book_name or ""), author_name=str(author_name or ""), notify=notify,
+            )
+        finally:
+            if generation_pool is not None:
+                generation_pool.shutdown(wait=True, cancel_futures=True)
 
     def finalize(result):
         preview, downloads = _video_outputs(result)
@@ -2414,23 +2488,64 @@ def refresh_pipeline_status(project_directory):
     return pipeline.format_pipeline_status(project_directory)
 
 
-def combine_finished_videos(project_directory, max_minutes, transition_type):
+def combine_finished_videos(project_directory, max_minutes, transition_type, overwrite_choice="no"):
+    """Run burn/combine in the background and stream per-section progress to the UI."""
     if not str(project_directory or "").strip():
         raise gr.Error("Open or create a project first.")
-    try:
-        result = pipeline.burn_and_combine_existing_videos(
-            project_directory,
-            float(max_minutes or 10) * 60.0,
-            transition_type=str(transition_type or "Crossfade"),
-        )
-    except Exception as exc:
-        raise gr.Error(f"Could not combine the section videos:\n{exc}") from exc
+    overwrite_existing = str(overwrite_choice or "no").strip().casefold() in {"yes", "true", "1"}
+    progress_events = queue.Queue()
+    finished = threading.Event()
+    outcome = {}
+
+    def report_progress(message, done=0, total=0):
+        progress_events.put((str(message), int(done or 0), int(total or 0)))
+
+    def run_burn_and_combine():
+        try:
+            outcome["result"] = pipeline.burn_and_combine_existing_videos(
+                project_directory,
+                float(max_minutes or 10) * 60.0,
+                transition_type=str(transition_type or "Crossfade"),
+                overwrite_existing=overwrite_existing,
+                progress_callback=report_progress,
+            )
+        except Exception as exc:
+            outcome["error"] = exc
+        finally:
+            finished.set()
+
+    worker = threading.Thread(
+        target=run_burn_and_combine,
+        name="mandirstudio-burn-combine",
+        daemon=True,
+    )
+    worker.start()
+    choice_text = "overwrite all processed section videos" if overwrite_existing else "keep valid existing burns and process only remaining/outdated videos"
+    last_status = f"Burn and Combine started. Selected behaviour: {choice_text}."
+    yield last_status, None, None, gr.update(visible=False)
+
+    while not finished.is_set() or not progress_events.empty():
+        try:
+            message, done, total = progress_events.get(timeout=0.25)
+        except queue.Empty:
+            continue
+        progress_line = f"\nProgress: {done}/{total} section videos" if total else ""
+        last_status = message + progress_line
+        yield last_status, None, None, gr.update(visible=False)
+
+    worker.join(timeout=1)
+    if "error" in outcome:
+        raise gr.Error(f"Could not burn and combine the section videos:\n{outcome['error']}") from outcome["error"]
+
+    result = outcome["result"]
     clips = [clip["path"] for clip in result["final_clips"]]
     processed_sections = list(result.get("processed_section_videos") or [])
     downloads = processed_sections + clips
     text = (
-        "Burned every original section video and combined the processed outputs with " + str(transition_type or "Crossfade") + " transitions "
-        "(a section is never cut).\n"
+        f"Burn and Combine completed: {result.get('burned_section_count', 0)} newly burned, "
+        f"{result.get('skipped_section_count', 0)} existing processed videos reused. "
+        "The processed outputs were combined with "
+        + str(transition_type or "Crossfade") + " transitions (a section is never cut).\n"
         f"Processed folder: {result.get('output_directory', '')}\n"
         + "\n".join(
             f"  {Path(c['path']).name}  sections {c['sections'][0]}-{c['sections'][-1]}  {c['seconds'] / 60:.1f} min"
@@ -2438,7 +2553,7 @@ def combine_finished_videos(project_directory, max_minutes, transition_type):
         )
         + f"\nProcessed section videos: {len(processed_sections)}"
     )
-    return text, clips[0], downloads
+    yield text, (clips[0] if clips else None), downloads, gr.update(visible=False)
 
 
 def regenerate_all_srt_files_from_ui(project_directory):
@@ -2690,6 +2805,19 @@ with gr.Blocks(title="MandirStudio — Book Production Studio", elem_id="f5pdfst
             stop_video_button = gr.Button("Stop after current video section", variant="stop")
             regenerate_srt_button = gr.Button("Regenerate All SRT Files")
             combine_now_button = gr.Button("Burn and Combine", variant="primary")
+        with gr.Group(visible=False) as burn_confirmation_group:
+            gr.Markdown("### Burn and Combine confirmation")
+            burn_overwrite_choice = gr.Radio(
+                choices=[
+                    ("No — keep already burned videos and process only remaining/outdated videos", "no"),
+                    ("Yes — overwrite and burn every section video again", "yes"),
+                ],
+                value="no",
+                label="Overwrite already burned videos?",
+            )
+            with gr.Row():
+                confirm_burn_button = gr.Button("Continue", variant="primary")
+                cancel_burn_button = gr.Button("Cancel")
         video_control_status = gr.Textbox(label="Video controls", lines=3, interactive=False)
         with gr.Group(visible=False) as colab_video_group:
             gr.Markdown("### Colab media server connection (Wan2.2 / LTX-2.5)")
@@ -3077,7 +3205,25 @@ with gr.Blocks(title="MandirStudio — Book Production Studio", elem_id="f5pdfst
         concurrency_limit=1,
         concurrency_id="srt_regeneration",
     )
-    combine_now_button.click(fn=combine_finished_videos, inputs=[project_output_path, max_clip_minutes, video_transition], outputs=[video_control_status, final_video_preview, final_video_download], concurrency_id="video_combine")
+    combine_now_button.click(
+        fn=lambda: gr.update(visible=True),
+        inputs=[],
+        outputs=[burn_confirmation_group],
+        queue=False,
+    )
+    confirm_burn_button.click(
+        fn=combine_finished_videos,
+        inputs=[project_output_path, max_clip_minutes, video_transition, burn_overwrite_choice],
+        outputs=[video_control_status, final_video_preview, final_video_download, burn_confirmation_group],
+        concurrency_limit=1,
+        concurrency_id="video_combine",
+    )
+    cancel_burn_button.click(
+        fn=lambda: gr.update(visible=False),
+        inputs=[],
+        outputs=[burn_confirmation_group],
+        queue=False,
+    )
 
     refresh_pipeline_button.click(fn=refresh_pipeline_status, inputs=project_output_path, outputs=pipeline_status_box, concurrency_id="pipeline_status")
     project_event.then(fn=refresh_pipeline_status, inputs=project_output_path, outputs=pipeline_status_box, concurrency_id="pipeline_status")
