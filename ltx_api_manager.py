@@ -439,7 +439,7 @@ def _reserve_worker(workflow_name: str) -> dict[str, Any] | None:
                 db.rollback()
                 return None
             cursor = db.execute(
-                "UPDATE ltx_api_workers SET status='BUSY', current_job_id=NULL, last_used=? WHERE id=? AND status='FREE'",
+                "UPDATE ltx_api_workers SET status='BUSY', current_job_id='SUBMITTING', last_used=? WHERE id=? AND status='FREE'",
                 (time.time(), row["id"]),
             )
             if cursor.rowcount != 1:
