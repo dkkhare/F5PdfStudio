@@ -2414,7 +2414,7 @@ def run_video_stage(
     # an original section video: validate it, prepare its assets, and checkpoint it
     # before the normal generation loop can dispatch another API request.
     queued_pattern = re.compile(
-        rf"^{re.escape(prefix)}_(\\d+)_raw_queued\\.mp4$", re.IGNORECASE
+        rf"^{re.escape(prefix)}_(\d+)_raw_queued\.mp4$", re.IGNORECASE
     )
     queued_recovered = 0
     queued_preserved = 0
