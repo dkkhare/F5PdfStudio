@@ -2264,56 +2264,6 @@ def run_video_stage(
             ):
                 completed[int(key)] = entry
 
-    # Always resume from the last contiguous saved section MP4 in video/sections/
-    for idx in range(1, total + 1):
-        if idx in completed and Path(str(completed[idx].get("path", ""))).is_file():
-            continue
-        sec_mp4 = video_section_path(directory, idx)
-        prev_entry = (previous.get("sections") or {}).get(str(idx)) or {}
-        if (
-            previous.get("signature") == signature
-            and not bool(prev_entry.get("burned", True))
-            and sec_mp4.is_file()
-            and sec_mp4.stat().st_size >= 1000
-        ):
-            try:
-                dur = float(prev_entry.get("duration") or probe_media(sec_mp4)["duration"] or 0.0)
-            except Exception:
-                dur = 0.0
-            if dur > 0:
-                completed[idx] = {
-                    "path": str(sec_mp4),
-                    "duration": dur,
-                    "burned": False,
-                    "pages": int(prev_entry.get("pages") or 0),
-                    "engine": str(prev_entry.get("engine") or engine),
-                }
-                continue
-        break
-
-    # Optional remote generators can pre-dispatch all unfinished sections.
-    # This lets a worker receive the next queued section immediately after
-    # its previous result has been downloaded, without changing local engines.
-    prepare_generator = getattr(generator, "prepare_generator", None)
-    if callable(prepare_generator):
-        pending_jobs = []
-        for pending_index, pending_text in enumerate(sections, start=1):
-            pending_destination = video_section_path(directory, pending_index)
-            if pending_index in completed and pending_destination.is_file():
-                continue
-            pending_audio = audio_files[pending_index - 1]
-            if pending_audio and Path(str(pending_audio)).is_file():
-                try:
-                    pending_audio_seconds = float(probe_media(pending_audio).get("duration") or 0.0)
-                except Exception:
-                    pending_audio_seconds = 0.0
-                if 0.0 < pending_audio_seconds < SHORT_AUDIO_MAX_SECONDS:
-                    continue
-            pending_raw = work_dir / f"{pending_destination.stem}_raw.mp4"
-            pending_jobs.append((pending_index, str(pending_text), pending_raw, pending_audio))
-        if pending_jobs:
-            prepare_generator(pending_jobs)
-
     state_lock = threading.RLock()
     warnings: list[str] = []
     failures: list[dict[str, Any]] = []
@@ -2460,9 +2410,89 @@ def run_video_stage(
             say(f"Could not recover queued download {queued_path.name}: {exc}")
     if queued_recovered or queued_preserved:
         say(
-            f"Queued-download recovery: {queued_recovered} promoted and checkpointed; "
+            f"Existing queued-download recovery: {queued_recovered} videos recovered; "
             f"{queued_preserved} retained because their section video already exists."
         )
+
+    # Reconcile every existing canonical section video, not just a contiguous
+    # prefix. This repairs checkpoint gaps after an interrupted asset-preparation
+    # step and prevents already-generated videos from being sent to LTX again.
+    orphan_recovered = 0
+    for existing_index in range(1, total + 1):
+        if existing_index in completed:
+            continue
+        existing_video = video_section_path(directory, existing_index)
+        if not existing_video.is_file() or existing_video.stat().st_size < 1000:
+            continue
+        try:
+            existing_info = probe_media(existing_video)
+            existing_duration = float(existing_info.get("duration") or 0.0)
+            if existing_duration <= 0:
+                continue
+            existing_audio = audio_files[existing_index - 1]
+            asset_duration = existing_duration
+            if existing_audio and Path(str(existing_audio)).is_file():
+                try:
+                    audio_duration = float(probe_media(existing_audio).get("duration") or 0.0)
+                    if audio_duration > 0:
+                        asset_duration = audio_duration
+                except Exception:
+                    pass
+            assets = prepare_section_assets(
+                directory,
+                existing_index,
+                str(sections[existing_index - 1]),
+                asset_duration,
+                width=out_w,
+                height=out_h,
+                font_name=font_name,
+                font_size=font_size,
+                poetry=is_poetry,
+                book_name=resolved_book_name,
+                author_name=resolved_author_name,
+                audio_path=existing_audio,
+            )
+            with state_lock:
+                completed[existing_index] = {
+                    "path": str(existing_video),
+                    "duration": existing_duration,
+                    "burned": False,
+                    "pages": int(assets.get("pages") or 0),
+                    "assets": assets,
+                    "engine": engine,
+                }
+            save("running")
+            orphan_recovered += 1
+            say(
+                f"Reconciled existing section video {existing_index}/{total} and updated both checkpoints."
+            )
+        except Exception as exc:
+            say(f"Could not reconcile existing section video {existing_index}: {exc}")
+
+    if orphan_recovered:
+        say(f"Checkpoint reconciliation completed: {orphan_recovered} existing section video(s) restored.")
+
+    # Only dispatch after all existing downloads and section videos have been
+    # reconciled. LTX workers write directly to the normal *_raw.mp4 filenames.
+    prepare_generator = getattr(generator, "prepare_generator", None)
+    if callable(prepare_generator):
+        pending_jobs = []
+        for pending_index, pending_text in enumerate(sections, start=1):
+            pending_destination = video_section_path(directory, pending_index)
+            if pending_index in completed and pending_destination.is_file():
+                continue
+            pending_audio = audio_files[pending_index - 1]
+            if pending_audio and Path(str(pending_audio)).is_file():
+                try:
+                    pending_audio_seconds = float(probe_media(pending_audio).get("duration") or 0.0)
+                except Exception:
+                    pending_audio_seconds = 0.0
+                if 0.0 < pending_audio_seconds < SHORT_AUDIO_MAX_SECONDS:
+                    continue
+            pending_raw = work_dir / f"{pending_destination.stem}_raw.mp4"
+            pending_jobs.append((pending_index, str(pending_text), pending_raw, pending_audio))
+        if pending_jobs:
+            prepare_generator(pending_jobs)
 
     update_stage(directory, "video", "running", done=len(completed), total=total, engine=engine,
                  message=f"{engine}: {len(completed)}/{total} section videos already done.")
@@ -2549,7 +2579,9 @@ def run_video_stage(
                     say(f"Completed video section {index}/{total}", done_count)
                 else:
                     raw = work_dir / f"{destination.stem}_raw.mp4"
-                    if raw.exists():
+                    # Prefetched remote generators may already be downloading to
+                    # this exact normal raw path. Do not delete a live download.
+                    if raw.exists() and not callable(prepare_generator):
                         raw.unlink()
                     say(f"{engine}: generating section {index}/{total} ({destination.name})")
                     generator(index, str(text), raw, audio)
