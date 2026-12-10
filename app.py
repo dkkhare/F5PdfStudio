@@ -1621,13 +1621,28 @@ def _live_video_job(label, runner, finalize):
             f"Latest activity: {message}"
         )
 
+    last_message = "Waiting for the first video worker / API status update…"
+    last_done = None
+    last_total = None
+
     while True:
         try:
             kind, message, done, total = events.get(timeout=1.0)
         except queue.Empty:
+            # A remote LTX request can spend several minutes inside the API call
+            # without emitting a callback. Keep both status boxes alive with a
+            # heartbeat instead of leaving Gradio's loading indicator on screen.
+            live_text = _format_live_line(last_message, last_done, last_total)
+            live_text += "\n\n========== RECENT EXECUTION LOG (latest 100 events) ==========\n"
+            live_text += "\n".join(log_lines) if log_lines else (
+                "No worker/API log event received yet. The request is still running; "
+                "elapsed time and the latest known status will refresh automatically."
+            )
+            yield live_text, gr.update(), gr.update()
             continue
         if kind == "end":
             break
+        last_message, last_done, last_total = str(message), done, total
         log_lines.append(str(message))
         if len(log_lines) > 100:
             del log_lines[:-100]
