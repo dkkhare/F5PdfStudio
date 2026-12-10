@@ -2409,6 +2409,61 @@ def run_video_stage(
                      message=f"Original section {idx}/{total} saved; subtitle and overlay assets prepared.")
         say(f"Saved original video section {idx}/{total}; SRT, ASS and overlay PNG assets are ready.", done_count)
 
+    # Recover complete LTX downloads left in the work folder when a previous run
+    # stopped before the generator callback could promote them. Treat each file as
+    # an original section video: validate it, prepare its assets, and checkpoint it
+    # before the normal generation loop can dispatch another API request.
+    queued_pattern = re.compile(
+        rf"^{re.escape(prefix)}_(\\d+)_raw_queued\\.mp4$", re.IGNORECASE
+    )
+    queued_recovered = 0
+    queued_preserved = 0
+    for queued_path in sorted(work_dir.glob(f"{prefix}_*_raw_queued.mp4")):
+        match = queued_pattern.match(queued_path.name)
+        if not match:
+            continue
+        queued_index = int(match.group(1))
+        if queued_index < 1 or queued_index > total:
+            continue
+        destination = video_section_path(directory, queued_index)
+        if queued_index in completed or destination.is_file():
+            # Never overwrite a section video already present on disk.
+            queued_preserved += 1
+            continue
+        if queued_path.stat().st_size < 1000:
+            say(f"Keeping incomplete queued download for section {queued_index}; it was not promoted.")
+            continue
+        try:
+            queued_info = probe_media(queued_path)
+            if float(queued_info.get("duration") or 0.0) <= 0:
+                raise RuntimeError("download has no valid video duration")
+            _burn_worker(
+                queued_index,
+                str(sections[queued_index - 1]),
+                queued_path,
+                destination,
+                audio_files[queued_index - 1],
+            )
+            queued_recovered += 1
+            say(
+                f"Recovered queued download for section {queued_index}/{total}; "
+                "saved the normal section video and updated the checkpoint."
+            )
+        except Exception as exc:
+            # If asset preparation failed after the rename, put the original back
+            # under its recovery filename so the next run can retry it safely.
+            if destination.is_file() and not queued_path.exists() and queued_index not in completed:
+                try:
+                    destination.replace(queued_path)
+                except OSError:
+                    pass
+            say(f"Could not recover queued download {queued_path.name}: {exc}")
+    if queued_recovered or queued_preserved:
+        say(
+            f"Queued-download recovery: {queued_recovered} promoted and checkpointed; "
+            f"{queued_preserved} retained because their section video already exists."
+        )
+
     update_stage(directory, "video", "running", done=len(completed), total=total, engine=engine,
                  message=f"{engine}: {len(completed)}/{total} section videos already done.")
     save("running")
