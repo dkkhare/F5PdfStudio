@@ -2380,7 +2380,16 @@ def start_remote_ltx23_video_generation(
         save_project_state(project_dir, {"ltx23_video": preview, "ltx23_status": status})
         return status, preview, downloads
 
-    yield from _live_video_job(label, runner, finalize)
+    # Keep a dedicated live production summary separate from the detailed
+    # execution/API log. The summary is refreshed on every progress event.
+    for live_status, preview, downloads in _live_video_job(label, runner, finalize):
+        summary = str(live_status or "")
+        log_marker = "\n\n========== RECENT EXECUTION LOG"
+        if log_marker in summary:
+            summary = summary.split(log_marker, 1)[0]
+        elif "\n\n========== EXECUTION LOG" in summary:
+            summary = summary.split("\n\n========== EXECUTION LOG", 1)[0]
+        yield live_status, summary, preview, downloads
 
 
 # ================================================================
@@ -3011,8 +3020,16 @@ with gr.Blocks(title="MandirStudio — Book Production Studio", elem_id="f5pdfst
             )
             with gr.Row():
                 generate_ltx23_button = gr.Button("Generate / Resume LTX video", variant="primary")
+            ltx23_current_status = gr.Textbox(
+                label="CURRENT VIDEO PRODUCTION STATUS — live details",
+                value="Ready. Generate / Resume to start video production.",
+                lines=12,
+                max_lines=24,
+                interactive=False,
+                elem_classes=["status-output"],
+            )
             ltx23_status = gr.Textbox(
-                label="LTX API production status + request / response / execution log",
+                label="LTX API REQUEST / RESPONSE + DETAILED EXECUTION LOG",
                 lines=22,
                 max_lines=40,
                 interactive=False,
@@ -3204,7 +3221,7 @@ with gr.Blocks(title="MandirStudio — Book Production Studio", elem_id="f5pdfst
             ltx23_extra_positive, ltx23_extra_negative, ltx23_cfg,
             burn_subtitles, output_resolution, subtitle_font, subtitle_font_size, max_clip_minutes,
         ],
-        outputs=[ltx23_status, ltx23_preview, ltx23_download],
+        outputs=[ltx23_status, ltx23_current_status, ltx23_preview, ltx23_download],
         concurrency_limit=1,
         concurrency_id="ltx_api_generation",
     ).then(
