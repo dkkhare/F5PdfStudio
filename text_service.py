@@ -38,7 +38,10 @@ def clean_text(text: str):
 
 def detect_chapters(text: str):
     chapter_pattern = re.compile(
-        r"(?im)^(अध्याय|भाग|खंड|chapter|part)"
+        # Require a real boundary after the heading keyword. Without this,
+        # ordinary poetry lines beginning with words such as "भाग्य" were
+        # incorrectly detected as a new "भाग" chapter.
+        r"(?im)^(अध्याय|भाग|खंड|chapter|part)(?=$|[\s\-–—:])"
         r"\s*[-–—:]?\s*[\d०-९A-Za-z]*.*$"
     )
 
