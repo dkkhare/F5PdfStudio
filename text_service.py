@@ -130,7 +130,6 @@ def split_for_tts(
                 value += "."
             return value
 
-        first_content_line = True
         for raw_line in text.splitlines():
             line = raw_line.strip()
             if re.fullmatch(r"\*+", line):
@@ -142,13 +141,11 @@ def split_for_tts(
             if not line:
                 continue
 
-            # Fallback for DOCX titles whose Heading 1–5 style marker was
-            # lost during extraction/editing/proofreading: treat the first
-            # non-empty line of a Poetry document as a standalone title.
+            # A poetry title is recognized ONLY when the source Word
+            # paragraph carries Heading 1–5 style, represented here by the
+            # Markdown prefix added during document extraction. Never infer
+            # a title from the line's position or its Hindi opening word.
             is_heading = bool(heading_pattern.match(line))
-            if first_content_line and not is_heading:
-                is_heading = True
-            first_content_line = False
 
             if is_heading:
                 flush_verse_buffer()
@@ -360,7 +357,15 @@ def split_document_into_tts_chapters(
     if not cleaned:
         return []
     result = []
-    for index, chapter in enumerate(detect_chapters(cleaned), start=1):
+    # Poetry has no text-based chapter detection: words such as "भाग"
+    # at the start of a verse are ordinary poem text. Only Word Heading
+    # 1–5 markers (preserved as Markdown prefixes) create title sections.
+    chapters = (
+        [{"title": "Poetry", "text": cleaned}]
+        if str(book_type or "Others").strip().casefold() == "poetry"
+        else detect_chapters(cleaned)
+    )
+    for index, chapter in enumerate(chapters, start=1):
         chapter_text = str(chapter.get("text") or "")
         sections = split_for_tts(
             chapter_text,
