@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable, Optional
 
-import fitz
+import pymupdf
 import pytesseract
 
 from docx import Document
@@ -136,7 +136,7 @@ def extract_pdf(
     """
 
     pdf_path = Path(pdf_path)
-    document = fitz.open(pdf_path)
+    document = pymupdf.open(pdf_path)
 
     try:
         selected_pages = parse_selection_range(
