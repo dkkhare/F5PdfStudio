@@ -2250,7 +2250,6 @@ def start_remote_ltx23_video_generation(
 
     generation_pool = None
     generation_futures = {}
-    generation_staging_paths = {}
 
     def _run_ltx_section(index, section_text, raw_destination, audio_file):
         # Respect Pause/Stop for queued work before it reserves an API worker.
@@ -2285,31 +2284,31 @@ def start_remote_ltx23_video_generation(
             raw_destination.parent, raw_destination.stem,
         )
 
+    def _usable_raw_video(path):
+        try:
+            candidate = Path(path)
+            if not candidate.is_file() or candidate.stat().st_size < 1000:
+                return False
+            return float(pipeline.probe_media(candidate).get("duration") or 0.0) > 0
+        except Exception:
+            return False
+
     def _schedule_ltx_section(index, section_text, raw_destination, audio_file):
         if index in generation_futures:
             return
         raw_destination.parent.mkdir(parents=True, exist_ok=True)
-        # Keep prefetched downloads away from run_video_stage's per-section
-        # raw path: that loop clears the raw path immediately before invoking
-        # its generator callback. The callback promotes this staging file only
-        # after its future has completed.
-        staging_destination = raw_destination.with_name(
-            f"{raw_destination.stem}_queued{raw_destination.suffix}"
-        )
-        generation_staging_paths[index] = staging_destination
-        # A complete queued download is a recovery checkpoint. Never delete it
-        # merely because the application was restarted or an earlier section failed.
-        if staging_destination.is_file() and staging_destination.stat().st_size >= 1000:
+        # Use the normal raw-video filename for every section. A valid file left
+        # by an interrupted run is reused; an incomplete file is safely replaced.
+        if _usable_raw_video(raw_destination):
             if status_notifier.get("notify"):
                 status_notifier["notify"](
-                    f"Recovered downloaded LTX video for section {index}/{len(sections)}; "
-                    "reusing it without another API request."
+                    f"Reusing the downloaded raw video for section {index}/{len(sections)}; no API request needed."
                 )
             return
-        if staging_destination.exists():
-            staging_destination.unlink()
+        if raw_destination.exists():
+            raw_destination.unlink()
         generation_futures[index] = generation_pool.submit(
-            _run_ltx_section, index, section_text, staging_destination, audio_file
+            _run_ltx_section, index, section_text, raw_destination, audio_file
         )
         if status_notifier.get("notify"):
             status_notifier["notify"](
@@ -2325,8 +2324,8 @@ def start_remote_ltx23_video_generation(
             max_workers=LTX_MAX_WORKERS,
             thread_name_prefix="ltx-api-section",
         )
-        # Dispatch the pending section list once. Executor slots are reused as
-        # soon as each task has downloaded its result and released its worker.
+        # Dispatch pending sections concurrently; a worker is reused as soon as
+        # its previous request and download finish.
         for index, section_text, raw_destination, audio_file in jobs:
             _schedule_ltx_section(index, section_text, raw_destination, audio_file)
 
@@ -2337,27 +2336,17 @@ def start_remote_ltx23_video_generation(
                 max_workers=LTX_MAX_WORKERS,
                 thread_name_prefix="ltx-api-section",
             )
-        staging_destination = destination.with_name(
-            f"{destination.stem}_queued{destination.suffix}"
-        )
-        generation_staging_paths[index] = staging_destination
         future = generation_futures.get(index)
-        if future is None and not (
-            staging_destination.is_file() and staging_destination.stat().st_size >= 1000
-        ):
+        if future is None and not _usable_raw_video(destination):
             _schedule_ltx_section(index, section_text, destination, audio_file)
             future = generation_futures.get(index)
-        # Always wait for a task submitted in this run before touching its
-        # staging file; otherwise a concurrent write could be promoted early.
+        # Wait for this section's own download before the pipeline consumes it.
         if future is not None:
             future.result()
-        if not staging_destination.is_file() or staging_destination.stat().st_size < 1000:
+        if not _usable_raw_video(destination):
             raise RuntimeError(
-                f"LTX worker finished section {index}, but its downloaded staging video is missing or incomplete."
+                f"LTX worker finished section {index}, but its normal raw video is missing or invalid."
             )
-        if destination.exists():
-            destination.unlink()
-        staging_destination.replace(destination)
         return str(destination)
 
     generate_one.prepare_generator = prepare_ltx_jobs
