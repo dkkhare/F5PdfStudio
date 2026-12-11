@@ -2368,7 +2368,11 @@ def run_video_stage(
     )
     queued_recovered = 0
     queued_preserved = 0
-    for queued_path in sorted(work_dir.glob(f"{prefix}_*_raw_queued.mp4")):
+    for queued_path in sorted(
+        work_dir.glob(f"{prefix}_*_raw_queued.mp4"),
+        key=lambda path: int(queued_pattern.match(path.name).group(1))
+        if queued_pattern.match(path.name) else 10**12,
+    ):
         match = queued_pattern.match(queued_path.name)
         if not match:
             continue
@@ -2589,13 +2593,21 @@ def run_video_stage(
                         raise RuntimeError(f"{engine} finished section {index} but no usable MP4 was created.")
                     # Save the original and prepare reviewable assets in the background.
                     say(f"Received raw video for {destination.name}; saving the original and preparing SRT/ASS/PNG assets…")
-                    burn_futures[index] = burn_executor.submit(
-                        _burn_worker,
+                    # Generation/download remains parallel in the LTX
+                    # prefetch pool, but promotion and asset preparation are
+                    # deliberately serialized in section-number order.
+                    # Wait here before advancing to the next section.
+                    _burn_worker(
                         index,
                         str(text),
                         raw,
                         destination,
                         audio,
+                    )
+                    say(
+                        f"Sequential processing complete for section {index}/{total}; "
+                        "moving to the next section.",
+                        len(completed),
                     )
             except stop_exceptions:
                 raise
