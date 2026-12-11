@@ -2591,8 +2591,9 @@ def run_video_stage(
                     generator(index, str(text), raw, audio)
                     if not raw.is_file() or raw.stat().st_size < 1000:
                         raise RuntimeError(f"{engine} finished section {index} but no usable MP4 was created.")
-                    # Save the original and prepare reviewable assets in the background.
-                    say(f"Received raw video for {destination.name}; saving the original and preparing SRT/ASS/PNG assets…")
+                    # Save the original and prepare reviewable assets synchronously,
+                    # preserving strict numerical section order.
+                    say(f"Received raw video for {destination.name}; saving the original and preparing SRT/ASS/PNG assets in sequence…")
                     # Generation/download remains parallel in the LTX
                     # prefetch pool, but promotion and asset preparation are
                     # deliberately serialized in section-number order.
