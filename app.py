@@ -2312,6 +2312,17 @@ def start_remote_ltx23_video_generation(
         if index in generation_futures:
             return False
         raw_destination.parent.mkdir(parents=True, exist_ok=True)
+        # Defense in depth: never send a paid request when this section already
+        # has a canonical original or processed MP4, even if queue/checkpoint
+        # state is stale. Keep existing files in place; never move them aside.
+        canonical_original = pipeline.video_section_path(project_dir, index)
+        canonical_processed = pipeline.video_directory(project_dir) / "processed" / canonical_original.name
+        if canonical_original.exists() or canonical_processed.exists():
+            if status_notifier.get("notify"):
+                status_notifier["notify"](
+                    f"Section {index}: existing original/processed MP4 found; preserving it and skipping the LTX API request."
+                )
+            return False
         # Reuse a valid download without consuming a thread-pool slot. The
         # dispatcher must keep scanning so an existing raw file cannot leave
         # a paid, otherwise-free LTX worker idle while later sections are missing.
