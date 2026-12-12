@@ -731,6 +731,13 @@ def generate_ltx_api_video(
 
     destination = Path(output_path)
     destination.parent.mkdir(parents=True, exist_ok=True)
+    # Last-line idempotency guard: if a prior run already downloaded this
+    # section to its canonical raw destination, reuse it without contacting
+    # any worker again (including after an application restart).
+    if destination.is_file() and destination.stat().st_size >= 1000:
+        if on_status:
+            on_status(f"Reusing existing downloaded raw video {destination.name}; no API request sent.")
+        return str(destination.resolve())
     request_key = f"{destination.resolve()}::{audio_file.resolve()}"
 
     with _submit_lock:
