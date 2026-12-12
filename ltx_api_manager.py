@@ -499,7 +499,7 @@ def _release_worker(worker_id: int) -> None:
         )
 
 
-def _wait_for_worker(workflow_kind: str, wait_seconds: int, on_status=None) -> dict[str, Any]:
+def _wait_for_worker(workflow_kind: str, wait_seconds: int, on_status=None, should_stop=None) -> dict[str, Any]:
     deadline = time.monotonic() + max(0, int(wait_seconds))
     check_workers()
     if not list_workers():
@@ -516,6 +516,8 @@ def _wait_for_worker(workflow_kind: str, wait_seconds: int, on_status=None) -> d
         )
     last_check = time.monotonic()
     while True:
+        if should_stop:
+            should_stop()
         worker = _reserve_worker(workflow_kind)
         if worker:
             return worker
@@ -538,7 +540,7 @@ def _wait_for_worker(workflow_kind: str, wait_seconds: int, on_status=None) -> d
             last_check = now
         if on_status:
             on_status("All registered LTX API workers are busy or offline. Waiting for a free worker...")
-        time.sleep(min(5.0, max(0.5, deadline - now)))
+        time.sleep(min(1.0, max(0.25, deadline - now)))
 
 
 def _file_binding(node_id: str, input_name: str) -> dict[str, str]:
@@ -711,6 +713,7 @@ def generate_ltx_api_video(
     timeout: int = 3600,
     poll_interval: float = POLL_INTERVAL,
     on_status=None,
+    should_stop=None,
 ) -> str:
     """Reserve one free worker, submit one job, poll it, download, then release."""
     workflow_name = str(workflow_kind or "").strip()
@@ -739,7 +742,12 @@ def generate_ltx_api_video(
 
     worker_id: int | None = None
     try:
-        worker = _wait_for_worker(workflow_name, wait_seconds=min(timeout, 1800), on_status=on_status)
+        if should_stop:
+            should_stop()
+        worker = _wait_for_worker(
+            workflow_name, wait_seconds=min(timeout, 1800),
+            on_status=on_status, should_stop=should_stop,
+        )
         worker_id = int(worker["id"])
         base = worker["base_url"]
         key = worker["api_key"]
@@ -773,6 +781,8 @@ def generate_ltx_api_video(
             if image_file is not None:
                 request_summary.append(f"  image: {image_file.name} ({image_file.stat().st_size} bytes)")
             on_status("\n".join(request_summary))
+        if should_stop:
+            should_stop()
         with ExitStack() as stack:
             files: dict[str, tuple[str, Any, str]] = {
                 "audio": (audio_file.name, stack.enter_context(audio_file.open("rb")), "application/octet-stream")
@@ -809,7 +819,11 @@ def generate_ltx_api_video(
         started = time.monotonic()
         last_status = "queued"
         while time.monotonic() < deadline:
-            time.sleep(max(1.0, float(poll_interval)))
+            if should_stop:
+                should_stop()
+            time.sleep(max(0.5, min(float(poll_interval), 1.0)))
+            if should_stop:
+                should_stop()
             status_url = f"{base}/jobs/{job_id}"
             if on_status:
                 on_status(f"LTX API REQUEST: GET {status_url}")
@@ -836,6 +850,8 @@ def generate_ltx_api_video(
                     f"{status_data.get('error') or status_data.get('detail') or status_data}"
                 )
             if last_status in {"completed", "complete", "succeeded", "success"}:
+                if should_stop:
+                    should_stop()
                 result_url = f"{base}/jobs/{job_id}/result"
                 if on_status:
                     on_status(
@@ -856,6 +872,8 @@ def generate_ltx_api_video(
                         f"Downloaded bytes: {len(result_response.content)}"
                     )
                 result_response.raise_for_status()
+                if should_stop:
+                    should_stop()
                 if len(result_response.content) < 1000:
                     raise RuntimeError(
                         "LTX API result endpoint returned an empty or incomplete video."
