@@ -2280,6 +2280,7 @@ def start_remote_ltx23_video_generation(
                     lambda message: status_notifier["notify"](str(message))
                     if status_notifier.get("notify") else None
                 ),
+                should_stop=lambda: _wait_for_video_controls(None),
             )
 
         return pipeline.generate_in_pieces(
@@ -2373,7 +2374,10 @@ def start_remote_ltx23_video_generation(
             )
         finally:
             if generation_pool is not None:
-                generation_pool.shutdown(wait=True, cancel_futures=True)
+                # Do not hold the UI request open waiting for remote workers.
+                # Queued futures are cancelled; active LTX pollers see the stop
+                # callback and exit without downloading or promoting more clips.
+                generation_pool.shutdown(wait=False, cancel_futures=True)
 
     def finalize(result):
         preview, downloads = _video_outputs(result)
