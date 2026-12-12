@@ -2405,7 +2405,10 @@ def run_video_stage(
         # checkpointed. Reuse that now-free remote worker while local FFmpeg burns.
         section_processed = getattr(generator, "section_processed", None)
         if callable(section_processed):
-            section_processed(idx)
+            try:
+                section_processed(idx)
+            except Exception as exc:
+                say(f"Could not queue the next LTX section yet; current burn will continue: {exc}")
         say(f"Section {idx}/{total}: burning logo, subtitles and bottom labels into processed copy…", done_count)
         result = _burn_section_now(idx, sec_text, dest_path, audio_path, assets)
         with state_lock:
@@ -2787,6 +2790,13 @@ def run_video_stage(
                 )
                 entry["processed_path"] = str(burned_result["path"])
                 entry["processed_duration"] = float(burned_result.get("duration") or asset_duration)
+                failures[:] = [
+                    item for item in failures
+                    if not (
+                        int(item.get("section") or 0) == idx
+                        and str(item.get("stage") or "") in {"generation_or_download", "immediate_burn"}
+                    )
+                ]
                 save("running")
                 say(f"Recovered processed copy for section {idx}/{total}.")
             except Exception as exc:
