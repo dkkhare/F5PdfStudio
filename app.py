@@ -2254,6 +2254,9 @@ def start_remote_ltx23_video_generation(
 
     generation_pool = None
     generation_futures = {}
+    pending_ltx_jobs = []
+    ltx_dispatch_slots = 0
+    ltx_schedule_lock = threading.Lock()
 
     def _run_ltx_section(index, section_text, raw_destination, audio_file):
         # Respect Pause/Stop for queued work before it reserves an API worker.
@@ -2358,10 +2361,26 @@ def start_remote_ltx23_video_generation(
                 f"{dispatch_slots} compatible online LTX worker(s). "
                 "Each slot immediately receives the next section after its prior download completes."
             )
-        # Submit the full ordered queue. The executor runs exactly one task per
-        # available compatible worker; completed slots automatically take the
-        # next queued section without waiting for sequential asset processing.
-        for index, section_text, raw_destination, audio_file in jobs:
+        # Keep only one generation window in flight. Previously every section
+        # was submitted at once, so workers continuously downloaded more raw
+        # files while the serial asset-preparation loop was still processing an
+        # earlier section. The bounded queue keeps at most one raw download per
+        # compatible worker ahead of the sequential processor.
+        nonlocal pending_ltx_jobs, ltx_dispatch_slots
+        pending_ltx_jobs = list(jobs)
+        ltx_dispatch_slots = dispatch_slots
+        for _ in range(min(dispatch_slots, len(pending_ltx_jobs))):
+            index, section_text, raw_destination, audio_file = pending_ltx_jobs.pop(0)
+            _schedule_ltx_section(index, section_text, raw_destination, audio_file)
+
+    def _dispatch_next_ltx_job():
+        # Called only after the previous section's raw file has been processed
+        # and promoted. This prevents raw MP4 accumulation without starving
+        # workers: each freed slot immediately receives the next section.
+        with ltx_schedule_lock:
+            if not pending_ltx_jobs or generation_pool is None:
+                return
+            index, section_text, raw_destination, audio_file = pending_ltx_jobs.pop(0)
             _schedule_ltx_section(index, section_text, raw_destination, audio_file)
 
     def generate_one(index, section_text, destination, audio_file):
@@ -2392,6 +2411,7 @@ def start_remote_ltx23_video_generation(
         return str(destination)
 
     generate_one.prepare_generator = prepare_ltx_jobs
+    generate_one.section_processed = lambda _index: _dispatch_next_ltx_job()
     engine_name = f"ltx_api_{Path(workflow_name).stem}"
     label = f"{workflow_name} (LTX API worker pool)"
 
