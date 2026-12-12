@@ -2777,7 +2777,7 @@ def run_video_stage(
         # Resume any section whose clean original/assets were checkpointed but
         # whose processed copy was not completed before a stop or application exit.
         processed_path = Path(str(entry.get("processed_path") or (processed_dir / source_path.name)))
-        if not processed_path.is_file() or processed_path.stat().st_size < 1000:
+        if not entry.get("processed_path") or not processed_path.is_file() or processed_path.stat().st_size < 1000:
             try:
                 say(f"Recovering immediate burn for section {idx}/{total}…")
                 burned_result = _burn_section_now(
