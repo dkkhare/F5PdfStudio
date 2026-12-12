@@ -415,7 +415,7 @@ def check_workers(force: bool = False) -> str:
                     # A manual refresh can remove a confirmed-unreachable worker
                     # immediately, including a stale BUSY reservation. Automatic
                     # background checks retain the safer consecutive-failure rule.
-                    remove_now = bool(force and not current["current_job_id"])
+                    remove_now = bool(force)
                     if failures >= HEALTH_FAILURE_LIMIT or remove_now:
                         db.execute("DELETE FROM ltx_api_worker_workflows WHERE worker_id=?", (worker_id,))
                         db.execute("DELETE FROM ltx_api_workers WHERE id=?", (worker_id,))
