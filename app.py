@@ -2382,8 +2382,9 @@ def start_remote_ltx23_video_generation(
         finally:
             if generation_pool is not None:
                 # Do not hold the UI request open waiting for remote workers.
-                # Queued futures are cancelled; active LTX pollers see the stop
-                # callback and exit without downloading or promoting more clips.
+                # Queued futures are cancelled. Active pollers remain in the
+                # background only to observe remote completion, keep that worker
+                # reserved, and avoid downloading/promoting stopped sections.
                 generation_pool.shutdown(wait=False, cancel_futures=True)
 
     def finalize(result):
