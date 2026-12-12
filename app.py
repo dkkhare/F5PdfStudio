@@ -2309,16 +2309,18 @@ def start_remote_ltx23_video_generation(
 
     def _schedule_ltx_section(index, section_text, raw_destination, audio_file):
         if index in generation_futures:
-            return
+            return False
         raw_destination.parent.mkdir(parents=True, exist_ok=True)
-        # Use the normal raw-video filename for every section. A valid file left
-        # by an interrupted run is reused; an incomplete file is safely replaced.
+        # Reuse a valid download without consuming a thread-pool slot. The
+        # dispatcher must keep scanning so an existing raw file cannot leave
+        # a paid, otherwise-free LTX worker idle while later sections are missing.
         if _usable_raw_video(raw_destination):
             if status_notifier.get("notify"):
                 status_notifier["notify"](
-                    f"Reusing the downloaded raw video for section {index}/{len(sections)}; no API request needed."
+                    f"Reusing the downloaded raw video for section {index}/{len(sections)}; "
+                    "no API request sent."
                 )
-            return
+            return False
         if raw_destination.exists():
             raw_destination.unlink()
         generation_futures[index] = generation_pool.submit(
@@ -2326,18 +2328,25 @@ def start_remote_ltx23_video_generation(
         )
         if status_notifier.get("notify"):
             status_notifier["notify"](
-                f"Queued LTX section {index}/{len(sections)}. "
-                f"Concurrent worker slots: {LTX_MAX_WORKERS}; each slot is reused as soon as its download finishes."
+                f"Submitted section {index}/{len(sections)} to the LTX dispatch queue. "
+                f"Worker capacity: {ltx_dispatch_slots}; existing raw/processed sections are skipped."
             )
+        return True
+
+    def _schedule_until_worker_slots_filled(limit):
+        """Skip reusable raw files and queue real generation jobs up to limit."""
+        scheduled = 0
+        while pending_ltx_jobs and scheduled < limit:
+            index, section_text, raw_destination, audio_file = pending_ltx_jobs.pop(0)
+            if _schedule_ltx_section(index, section_text, raw_destination, audio_file):
+                scheduled += 1
+        return scheduled
 
     def prepare_ltx_jobs(jobs):
-        nonlocal generation_pool
+        nonlocal generation_pool, pending_ltx_jobs, ltx_dispatch_slots
         if not jobs:
             return
-        # Size the dispatch pool to the workers that are actually registered
-        # for this workflow and not marked OFFLINE. A fixed global thread count
-        # can leave excess threads waiting for reservations and obscure whether
-        # every usable GPU has an active request.
+        # Size the dispatch pool to workers registered for this workflow.
         try:
             check_ltx_api_workers()
         except Exception as exc:
@@ -2361,33 +2370,29 @@ def start_remote_ltx23_video_generation(
             max_workers=dispatch_slots,
             thread_name_prefix="ltx-api-section",
         )
-        if status_notifier.get("notify"):
-            status_notifier["notify"](
-                f"Dispatching {len(jobs)} pending section(s) across "
-                f"{dispatch_slots} compatible online LTX worker(s). "
-                "Each slot immediately receives the next section after its prior download completes."
-            )
-        # Keep only one generation window in flight. Previously every section
-        # was submitted at once, so workers continuously downloaded more raw
-        # files while the serial asset-preparation loop was still processing an
-        # earlier section. The bounded queue keeps at most one raw download per
-        # compatible worker ahead of the sequential processor.
-        nonlocal pending_ltx_jobs, ltx_dispatch_slots
         pending_ltx_jobs = list(jobs)
         ltx_dispatch_slots = dispatch_slots
-        for _ in range(min(dispatch_slots, len(pending_ltx_jobs))):
-            index, section_text, raw_destination, audio_file = pending_ltx_jobs.pop(0)
-            _schedule_ltx_section(index, section_text, raw_destination, audio_file)
+        scheduled = _schedule_until_worker_slots_filled(dispatch_slots)
+        if status_notifier.get("notify"):
+            status_notifier["notify"](
+                f"LTX scheduler: {len(jobs)} candidate section(s), "
+                f"{dispatch_slots} compatible worker slot(s), {scheduled} new API job(s) submitted. "
+                f"{len(jobs) - scheduled - len(pending_ltx_jobs)} existing raw file(s) reused/skipped."
+            )
 
     def _dispatch_next_ltx_job():
-        # Called only after the previous section's raw file has been processed
-        # and promoted. This prevents raw MP4 accumulation without starving
-        # workers: each freed slot immediately receives the next section.
+        # A worker slot is available after its previous download is safely
+        # checkpointed. Scan past every reusable raw file and submit the next
+        # genuinely missing section instead of wasting the slot on a no-op.
         with ltx_schedule_lock:
             if not pending_ltx_jobs or generation_pool is None:
                 return
-            index, section_text, raw_destination, audio_file = pending_ltx_jobs.pop(0)
-            _schedule_ltx_section(index, section_text, raw_destination, audio_file)
+            scheduled = _schedule_until_worker_slots_filled(1)
+            if not scheduled and status_notifier.get("notify"):
+                status_notifier["notify"](
+                    "LTX queue scan found no remaining section requiring generation; "
+                    "all queued candidates already have reusable raw downloads."
+                )
 
     def generate_one(index, section_text, destination, audio_file):
         nonlocal generation_pool
