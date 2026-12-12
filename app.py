@@ -1923,6 +1923,10 @@ def start_video_generation(
             )
             final_video = result.get("final_video")
             final_clips = list(result.get("final_clips") or []) or list(result.get("section_videos") or [])
+            processed_sections = [
+                str(path) for path in (result.get("processed_section_videos") or [])
+                if path and Path(str(path)).is_file()
+            ]
             review_assets = [
                 str(path) for path in (result.get("asset_files") or [])
                 if path and Path(str(path)).is_file()
@@ -1941,7 +1945,7 @@ def start_video_generation(
             yield (
                 last_status,
                 final_video or (final_clips[-1] if final_clips else None),
-                (final_clips + review_assets) or None,
+                (final_clips + processed_sections + review_assets) or None,
                 result.get("subtitle_files") or result.get("subtitle_file"),
                 100,
             )
