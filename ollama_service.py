@@ -635,6 +635,86 @@ def validate_drama_output(source: str, corrected: str) -> str:
     return validated
 
 
+def _correct_poetry_lines_individually(
+    source: str,
+    *,
+    model: str,
+    language: str,
+    base_url: str,
+    timeout: int,
+    progress_callback: Optional[Callable[..., Any]] = None,
+) -> str:
+    """Recover a poetry chunk whose model response changed its line count.
+
+    Each original non-empty verse line is proofread independently. This makes
+    it impossible for the recovery pass to merge, split, reorder, or move verse
+    boundaries. Blank stanza lines and Markdown heading prefixes are retained.
+    """
+    corrected_lines: list[str] = []
+    source_lines = source.splitlines()
+
+    for line_number, original_line in enumerate(source_lines, start=1):
+        if not original_line.strip():
+            corrected_lines.append(original_line)
+            continue
+
+        leading = original_line[: len(original_line) - len(original_line.lstrip())]
+        content = original_line.strip()
+        heading_match = re.match(r"^(#{1,5}\s+)(.*)$", content)
+        heading_prefix = heading_match.group(1) if heading_match else ""
+        proofread_text = heading_match.group(2) if heading_match else content
+
+        if not proofread_text.strip():
+            corrected_lines.append(original_line)
+            continue
+
+        prompt = f"""इस कविता की केवल एक पंक्ति का सावधानीपूर्वक प्रूफरीड करें।
+
+अनिवार्य नियम:
+1. सभी स्पष्ट हिन्दी/अंग्रेज़ी वर्तनी, मात्रा, आधे अक्षर, अनुस्वार, चन्द्रबिन्दु और नुक़्ता की गलतियाँ सुधारें।
+2. केवल निश्चित और उच्च-विश्वास वाली भाषाई गलतियाँ सुधारें। अस्पष्ट शब्द, नाम, बोली और काव्यात्मक प्रयोग न बदलें।
+3. अर्थ, शब्द-चयन, काव्यात्मक शैली, छंद, तुक और लय सुरक्षित रखें।
+4. पंक्ति को छोटा, बड़ा, पुनर्लिखित या paraphrase न करें।
+5. कोई नया शब्द/वाक्यांश न जोड़ें और कोई सामग्री न हटाएं।
+6. उत्तर में ठीक एक ही पंक्ति दें। कोई newline, टिप्पणी, क्रमांक या Markdown न दें।
+
+मूल पंक्ति:
+{proofread_text}
+
+केवल सुधारी हुई वही एक पंक्ति लौटाएं।"""
+
+        output = call_ollama(
+            prompt,
+            model=model,
+            system=(
+                "आप हिन्दी कविता के सावधान प्रूफरीडर हैं। केवल दी गई एक पंक्ति की "
+                "स्पष्ट वर्तनी और मात्रा की गलतियाँ सुधारें। पंक्ति की संरचना और "
+                "शब्दों का क्रम सुरक्षित रखें। ठीक एक पंक्ति लौटाएं, कोई टिप्पणी नहीं।"
+            ),
+            base_url=base_url,
+            timeout=timeout,
+            temperature=0.0,
+            num_predict=max(128, min(768, len(proofread_text) * 4 + 96)),
+            num_ctx=4096,
+            retries=1,
+            think=False,
+            progress_callback=progress_callback,
+        )
+        candidate = _strip_model_wrappers(output).strip()
+        if not candidate or "\n" in candidate or "\r" in candidate:
+            raise RuntimeError(
+                f"Poetry line {line_number}: Ollama did not return exactly one line."
+            )
+        candidate = candidate.replace("**", "").replace("__", "").strip()
+        validated_line = validate_corrected_output(proofread_text, candidate)
+        corrected_lines.append(leading + heading_prefix + validated_line)
+
+    recovered = "\n".join(corrected_lines)
+    if len(recovered.splitlines()) != len(source_lines):
+        raise RuntimeError("Poetry line recovery could not preserve the original verse boundaries.")
+    return recovered
+
+
 def correct_ocr_chunk(
     text: str,
     model: str = DEFAULT_MODEL,
@@ -798,10 +878,23 @@ The beginning and ending are part of the source and MUST NOT be omitted.\nDo not
                 source_lines = source.splitlines()
                 corrected_lines = validated.splitlines()
                 if len(source_lines) != len(corrected_lines):
-                    raise RuntimeError(
-                        "Ollama changed the number of poetry lines; the original "
-                        "chunk will be retained to protect verse boundaries."
+                    _notify(
+                        progress_callback,
+                        "Poetry line count changed; retrying this chunk one original verse line at a time…",
                     )
+                    validated = _correct_poetry_lines_individually(
+                        source,
+                        model=model,
+                        language=language,
+                        base_url=base_url,
+                        timeout=timeout,
+                        progress_callback=progress_callback,
+                    )
+                    if len(source_lines) != len(validated.splitlines()):
+                        raise RuntimeError(
+                            "Poetry line recovery changed the original verse boundaries; "
+                            "the original chunk will be retained."
+                        )
             return validated
         except RuntimeError as exc:
             last_error = exc
