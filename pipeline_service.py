@@ -2308,6 +2308,44 @@ def run_video_stage(
             done_count = len(completed)
         update_stage(directory, "video", "running", done=done_count, total=total, engine=engine)
 
+    processed_dir = video_dir / "processed"
+    processed_dir.mkdir(parents=True, exist_ok=True)
+
+    def _burn_section_now(
+        idx: int,
+        sec_text: str,
+        original_path: Path,
+        audio_path: Optional[Path],
+        assets: dict,
+    ) -> dict:
+        """Immediately create the branded/subtitled copy while preserving the original."""
+        processed_path = processed_dir / original_path.name
+        result = finalize_section_video(
+            original_path,
+            processed_path,
+            sec_text,
+            audio_path=audio_path,
+            mux_audio=bool(mux_audio),
+            burn=bool(burn),
+            width=out_w,
+            height=out_h,
+            fps=int(fps),
+            font_name=font_name,
+            font_size=font_size,
+            poetry=is_poetry,
+            poetry_mode=is_poetry,
+            book_name=resolved_book_name,
+            author_name=resolved_author_name,
+            work_dir=video_dir / "assets",
+            upscale_4k=bool(upscale_4k),
+            freeze_after_audio=bool(freeze_after_audio),
+            prepared_srt_path=assets.get("srt"),
+            prepared_ass_path=assets.get("ass"),
+        )
+        if not processed_path.is_file() or processed_path.stat().st_size < 1000:
+            raise RuntimeError(f"Burn did not produce a valid processed video for section {idx}: {processed_path}")
+        return result
+
     def _burn_worker(
         idx: int,
         sec_text: str,
@@ -2315,9 +2353,12 @@ def run_video_stage(
         dest_path: Path,
         audio_path: Optional[Path],
     ) -> None:
-        # Preserve the downloaded/generated video byte-for-byte as the original.
-        # Subtitle and branding assets are prepared separately; no FFmpeg burn occurs here.
-        raw_path.replace(dest_path)
+        # Promote the download unchanged into sections/ before making the separate
+        # processed/ copy. Never burn over, rename, or delete the original.
+        if not dest_path.is_file():
+            raw_path.replace(dest_path)
+        elif raw_path.is_file():
+            raw_path.unlink()
         video_info = probe_media(dest_path)
         duration = float(video_info.get("duration") or 0.0)
         if duration <= 0:
@@ -2349,15 +2390,27 @@ def run_video_stage(
                 "path": str(dest_path),
                 "duration": duration,
                 "burned": False,
+                "processed_path": None,
                 "pages": int(assets.get("pages") or 0),
                 "assets": assets,
                 "engine": engine,
             }
             done_count = len(completed)
+        # Checkpoint the untouched original and all sidecar assets before FFmpeg.
+        # If burning fails or the app closes, the source remains safe for retry.
         save("running")
         update_stage(directory, "video", "running", done=done_count, total=total, engine=engine,
-                     message=f"Original section {idx}/{total} saved; subtitle and overlay assets prepared.")
-        say(f"Saved original video section {idx}/{total}; SRT, ASS and overlay PNG assets are ready.", done_count)
+                     message=f"Section {idx}/{total}: original and subtitle/PNG assets saved; burning processed copy now.")
+        say(f"Section {idx}/{total}: burning logo, subtitles and bottom labels into processed copy…", done_count)
+        result = _burn_section_now(idx, sec_text, dest_path, audio_path, assets)
+        with state_lock:
+            completed[idx]["processed_path"] = str(result["path"])
+            completed[idx]["processed_duration"] = float(result.get("duration") or duration)
+            completed[idx]["burned"] = False
+        save("running")
+        update_stage(directory, "video", "running", done=done_count, total=total, engine=engine,
+                     message=f"Section {idx}/{total}: original saved in sections/ and branded copy saved in processed/.")
+        say(f"Section {idx}/{total} burned successfully; both original and processed copies are ready.", done_count)
 
     # Recover complete LTX downloads left in the work folder when a previous run
     # stopped before the generator callback could promote them. Treat each file as
