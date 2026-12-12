@@ -1932,9 +1932,11 @@ def start_video_generation(
                     f"  {Path(clip).name}" for clip in result["final_clips"]
                 )
             last_status += (
-                "\n\nOriginal section videos (not yet burned): "
+                "\n\nOriginal section videos (unchanged): "
                 f"{result.get('output_directory', '')}/sections/<book>_<part>_<nnn>.mp4"
-                "\nReview SRT/ASS and PNG assets in video/assets, then click Burn and Combine."
+                "\nBurned copies (logo + subtitles + bottom labels): "
+                f"{result.get('output_directory', '')}/processed/<book>_<part>_<nnn>.mp4"
+                "\nEach processed copy is burned immediately after its assets are ready. Click Burn and Combine only to assemble the final clips."
             )
             yield (
                 last_status,
@@ -2901,12 +2903,11 @@ with gr.Blocks(title="MandirStudio — Book Production Studio", elem_id="f5pdfst
     with gr.Tab("Video Production"):
         gr.Markdown(
             "## Select a video engine. Only the settings of the selected engine are shown.\n"
-            "For every section the section **audio** is sent to the video tool and the generated original MP4 is saved unchanged "
-            "in the project's `video/sections` folder. SRT, ASS, logo and bottom-label PNG assets are prepared separately for review. "
-            "After reviewing them, click **Burn and Combine** to process the original videos and combine the processed clips "
-            "within the maximum duration below; a section is never cut. You will be asked whether to overwrite existing processed "
-            "videos. Choosing No reuses already burned videos and burns only the remaining or outdated sections; choosing Yes "
-            "burns every section again. Burn progress is reported section by section."
+            "For every section the section **audio** is sent to the video tool. The downloaded original MP4 is saved unchanged "
+            "in the project's `video/sections` folder. As soon as its SRT, ASS, logo PNG and bottom-label PNG assets are ready, "
+            "the same section is immediately burned into a separate MP4 in `video/processed` with logo, subtitles and bottom labels. "
+            "Both copies are retained. **Burn and Combine** then assembles the already processed clips; a section is never cut. "
+            "Choosing No reuses valid processed copies; choosing Yes rebuilds them from the untouched originals."
         )
         video_engine = gr.Dropdown(choices=[("SadTalker — local", "sadtalker"), ("Wan2.2 — Colab", "wan2.2"), ("LTX-2.5 — Colab", "ltx2.5"), ("LTX-2.3 / LTX-2.5 Pose — LTX API worker pool", "ltx2.3")], value="sadtalker", label="Video engine")
         ltx_workers_timer = gr.Timer(30) if hasattr(gr, "Timer") else None
@@ -2914,7 +2915,7 @@ with gr.Blocks(title="MandirStudio — Book Production Studio", elem_id="f5pdfst
         poet_image_state = gr.State(value=None)
         poet_image.change(fn=_persist_uploaded_image, inputs=poet_image, outputs=poet_image_state)
         with gr.Row():
-            burn_subtitles = gr.Checkbox(value=True, label="Include subtitles when Burn and Combine runs")
+            burn_subtitles = gr.Checkbox(value=True, label="Include subtitles in each immediately processed clip")
             output_resolution = gr.Dropdown(choices=["1280x720", "1920x1080","3840X2160"], value="3840X2160", label="Output resolution")
             subtitle_font = gr.Textbox(value="Nirmala UI", label="Text font")
             subtitle_font_size = gr.Slider(18, 100, value=70, step=1, label="Text size")
