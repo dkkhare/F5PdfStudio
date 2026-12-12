@@ -2262,7 +2262,8 @@ def start_remote_ltx23_video_generation(
     generation_futures = {}
     pending_ltx_jobs = []
     ltx_dispatch_slots = 0
-    ltx_schedule_lock = threading.Lock()
+    # Queue scheduling can be entered by both initial dispatch and worker-future callbacks.
+    ltx_schedule_lock = threading.RLock()
 
     def _run_ltx_section(index, section_text, raw_destination, audio_file):
         # Respect Pause/Stop for queued work before it reserves an API worker.
@@ -2323,9 +2324,15 @@ def start_remote_ltx23_video_generation(
             return False
         if raw_destination.exists():
             raw_destination.unlink()
-        generation_futures[index] = generation_pool.submit(
+        future = generation_pool.submit(
             _run_ltx_section, index, section_text, raw_destination, audio_file
         )
+        generation_futures[index] = future
+        # Refill the pool as soon as THIS download finishes, not when the
+        # sequential local burn loop eventually reaches this section. This
+        # keeps faster workers productive while earlier sections are still
+        # downloading or being processed locally.
+        future.add_done_callback(lambda _done: _dispatch_next_ltx_job())
         if status_notifier.get("notify"):
             status_notifier["notify"](
                 f"Submitted section {index}/{len(sections)} to the LTX dispatch queue. "
@@ -2372,7 +2379,8 @@ def start_remote_ltx23_video_generation(
         )
         pending_ltx_jobs = list(jobs)
         ltx_dispatch_slots = dispatch_slots
-        scheduled = _schedule_until_worker_slots_filled(dispatch_slots)
+        with ltx_schedule_lock:
+            scheduled = _schedule_until_worker_slots_filled(dispatch_slots)
         if status_notifier.get("notify"):
             status_notifier["notify"](
                 f"LTX scheduler: {len(jobs)} candidate section(s), "
@@ -2422,7 +2430,6 @@ def start_remote_ltx23_video_generation(
         return str(destination)
 
     generate_one.prepare_generator = prepare_ltx_jobs
-    generate_one.section_processed = lambda _index: _dispatch_next_ltx_job()
     engine_name = f"ltx_api_{Path(workflow_name).stem}"
     label = f"{workflow_name} (LTX API worker pool)"
 
