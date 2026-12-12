@@ -350,8 +350,12 @@ def remove_worker(worker_id: int) -> str:
     return f"No registered LTX API worker found with ID {worker_id}."
 
 
-def check_workers() -> str:
-    """Check every saved worker; delete a row after three consecutive failures."""
+def check_workers(force: bool = False) -> str:
+    """Check saved workers. Manual refresh probes busy rows too; automatic checks
+    avoid probing active jobs because GPU load can temporarily delay /health.
+    Offline registrations are removed after the configured failure threshold.
+    """
+
     init_worker_db()
     workers = list_workers()
     messages: list[str] = []
@@ -368,9 +372,9 @@ def check_workers() -> str:
         # workers temporarily stop answering /health under GPU load; marking
         # them OFFLINE (or deleting them after repeated checks) can strand a
         # valid in-flight job and starve the worker pool.
-        if row["status"] == "BUSY" or row["current_job_id"]:
+        if (row["status"] == "BUSY" or row["current_job_id"]) and not force:
             messages.append(
-                f"Worker {worker_id}: BUSY (job {str(row['current_job_id'] or 'submitting')[:18]}); health check skipped."
+                f"Worker {worker_id}: BUSY (job {str(row['current_job_id'] or 'submitting')[:18]}); automatic health check skipped."
             )
             continue
         try:
@@ -391,21 +395,28 @@ def check_workers() -> str:
                     """,
                     (worker_id,),
                 )
-            messages.append(f"Worker {worker_id}: ONLINE")
+            messages.append(
+                f"Worker {worker_id}: ONLINE"
+                + (" (job reservation retained)" if row["status"] == "BUSY" or row["current_job_id"] else "")
+            )
         except Exception as exc:
             with _worker_db_lock:
                 db = _connect()
                 try:
                     db.execute("BEGIN IMMEDIATE")
                     current = db.execute(
-                        "SELECT consecutive_failures FROM ltx_api_workers WHERE id=?",
+                        "SELECT consecutive_failures, current_job_id, status FROM ltx_api_workers WHERE id=?",
                         (worker_id,),
                     ).fetchone()
                     if not current:
                         db.rollback()
                         continue
                     failures = int(current["consecutive_failures"] or 0) + 1
-                    if failures >= HEALTH_FAILURE_LIMIT:
+                    # A manual refresh can remove a confirmed-unreachable worker
+                    # immediately, including a stale BUSY reservation. Automatic
+                    # background checks retain the safer consecutive-failure rule.
+                    remove_now = bool(force and not current["current_job_id"])
+                    if failures >= HEALTH_FAILURE_LIMIT or remove_now:
                         db.execute("DELETE FROM ltx_api_worker_workflows WHERE worker_id=?", (worker_id,))
                         db.execute("DELETE FROM ltx_api_workers WHERE id=?", (worker_id,))
                         messages.append(
