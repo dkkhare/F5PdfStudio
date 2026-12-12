@@ -2401,6 +2401,11 @@ def run_video_stage(
         save("running")
         update_stage(directory, "video", "running", done=done_count, total=total, engine=engine,
                      message=f"Section {idx}/{total}: original and subtitle/PNG assets saved; burning processed copy now.")
+        # The LTX download has finished and its clean original/assets are safely
+        # checkpointed. Reuse that now-free remote worker while local FFmpeg burns.
+        section_processed = getattr(generator, "section_processed", None)
+        if callable(section_processed):
+            section_processed(idx)
         say(f"Section {idx}/{total}: burning logo, subtitles and bottom labels into processed copy…", done_count)
         result = _burn_section_now(idx, sec_text, dest_path, audio_path, assets)
         with state_lock:
@@ -2666,12 +2671,9 @@ def run_video_stage(
                         destination,
                         audio,
                     )
-                    # Only now release the next LTX dispatch slot. Generation
-                    # stays parallel across workers, but the raw-file backlog is
-                    # bounded by the number of registered compatible workers.
-                    section_processed = getattr(generator, "section_processed", None)
-                    if callable(section_processed):
-                        section_processed(index)
+                    # The next LTX request was dispatched as soon as this
+                    # original and its sidecar assets were safely checkpointed,
+                    # allowing GPU generation to overlap with the local FFmpeg burn.
                     say(
                         f"Sequential processing complete for section {index}/{total}; "
                         "moving to the next section.",
