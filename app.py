@@ -1944,7 +1944,7 @@ def start_video_generation(
             )
             yield (
                 last_status,
-                final_video or (final_clips[-1] if final_clips else None),
+                final_video or (processed_sections[-1] if processed_sections else (final_clips[-1] if final_clips else None)),
                 (final_clips + processed_sections + review_assets) or None,
                 result.get("subtitle_files") or result.get("subtitle_file"),
                 100,
