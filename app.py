@@ -2346,7 +2346,14 @@ def start_remote_ltx23_video_generation(
             future = generation_futures.get(index)
         # Wait for this section's own download before the pipeline consumes it.
         if future is not None:
-            future.result()
+            while True:
+                try:
+                    future.result(timeout=0.5)
+                    break
+                except concurrent.futures.TimeoutError:
+                    # Keep the main production loop responsive to Stop while
+                    # the remote GPU job is still finishing in its own thread.
+                    _wait_for_video_controls(None)
         if not _usable_raw_video(destination):
             raise RuntimeError(
                 f"LTX worker finished section {index}, but its normal raw video is missing or invalid."
