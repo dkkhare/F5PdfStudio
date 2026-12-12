@@ -2487,7 +2487,18 @@ def run_video_stage(
         if existing_index in completed:
             continue
         existing_video = video_section_path(directory, existing_index)
-        if not existing_video.is_file() or existing_video.stat().st_size < 1000:
+        processed_video = processed_dir / existing_video.name
+        processed_only = False
+        if not existing_video.is_file():
+            # A previous run may have completed the branded copy but stopped
+            # before restoring/checkpointing the clean original. Never pay LTX
+            # to regenerate a section whose processed output already exists.
+            if processed_video.is_file() and processed_video.stat().st_size >= 1000:
+                existing_video = processed_video
+                processed_only = True
+            else:
+                continue
+        if existing_video.stat().st_size < 1000:
             continue
         try:
             existing_info = probe_media(existing_video)
@@ -2521,7 +2532,8 @@ def run_video_stage(
                 completed[existing_index] = {
                     "path": str(existing_video),
                     "duration": existing_duration,
-                    "burned": False,
+                    "burned": bool(processed_only),
+                    "processed_path": str(existing_video) if processed_only else None,
                     "pages": int(assets.get("pages") or 0),
                     "assets": assets,
                     "engine": engine,
@@ -2529,7 +2541,8 @@ def run_video_stage(
             save("running")
             orphan_recovered += 1
             say(
-                f"Reconciled existing section video {existing_index}/{total} and updated both checkpoints."
+                f"Reconciled existing {'processed' if processed_only else 'original'} video "
+                f"for section {existing_index}/{total}; no LTX API request is needed."
             )
         except Exception as exc:
             say(f"Could not reconcile existing section video {existing_index}: {exc}")
@@ -2544,7 +2557,12 @@ def run_video_stage(
         pending_jobs = []
         for pending_index, pending_text in enumerate(sections, start=1):
             pending_destination = video_section_path(directory, pending_index)
-            if pending_index in completed and pending_destination.is_file():
+            if pending_index in completed:
+                continue
+            # Existing originals or branded outputs are never eligible for a
+            # paid generation request, even when a checkpoint is incomplete.
+            pending_processed = processed_dir / pending_destination.name
+            if pending_destination.exists() or pending_processed.exists():
                 continue
             pending_audio = audio_files[pending_index - 1]
             if pending_audio and Path(str(pending_audio)).is_file():
@@ -2582,7 +2600,19 @@ def run_video_stage(
                     del burn_futures[b_idx]
 
             destination = video_section_path(directory, index)
-            if (index in completed and destination.is_file()) or index in burn_futures:
+            if index in completed or index in burn_futures:
+                continue
+            # Fail closed on any pre-existing canonical output. It must be
+            # reconciled/reviewed, never moved aside and regenerated automatically.
+            if destination.exists() or (processed_dir / destination.name).exists():
+                failure = {
+                    "section": index,
+                    "stage": "existing_output_review",
+                    "error": "A section/original or processed MP4 already exists but is not safely reconciled; preserved it and skipped paid generation.",
+                }
+                failures.append(failure)
+                save("partial", {"failed_sections": failures})
+                say(f"Section {index}/{total}: existing MP4 preserved; no API request sent.")
                 continue
 
             audio = audio_files[index - 1]
@@ -2600,9 +2630,9 @@ def run_video_stage(
                 current_section=index,
             )
             try:
-                if destination.is_file():
-                    previous_dir.mkdir(parents=True, exist_ok=True)
-                    destination.replace(previous_dir / f"{destination.stem}_{time.strftime('%Y%m%d_%H%M%S')}.mp4")
+                # Never move an existing section video into previous/ during
+                # ordinary production. Existing outputs are preserved; the
+                # reconciliation/guard above decides whether they can be reused.
 
                 if is_short_audio:
                     say(f"Short audio ({audio_sec:.2f}s < 5s): creating local orange video for {destination.name}…")
@@ -2778,11 +2808,14 @@ def run_video_stage(
                 "pages": cue_count,
             }
         entry["assets"] = assets
-        entry["burned"] = False
+        # If only the processed copy survived, preserve it as the completed
+        # output. Do not burn it again or accidentally treat it as a clean source.
+        processed_only_source = source_path.resolve() == (processed_dir / source_path.name).resolve()
+        entry["burned"] = bool(processed_only_source)
         # Resume any section whose clean original/assets were checkpointed but
         # whose processed copy was not completed before a stop or application exit.
         processed_path = Path(str(entry.get("processed_path") or (processed_dir / source_path.name)))
-        if not entry.get("processed_path") or not processed_path.is_file() or processed_path.stat().st_size < 1000:
+        if not processed_only_source and (not entry.get("processed_path") or not processed_path.is_file() or processed_path.stat().st_size < 1000):
             try:
                 say(f"Recovering immediate burn for section {idx}/{total}…")
                 burned_result = _burn_section_now(
