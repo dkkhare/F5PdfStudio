@@ -116,6 +116,7 @@ from ltx_api_manager import (
     remove_worker as remove_ltx_api_worker,
     generate_ltx_api_video,
     list_workflows as list_ltx_api_workflows,
+    list_workers as list_ltx_api_workers,
 )
 
 
@@ -2324,12 +2325,42 @@ def start_remote_ltx23_video_generation(
         nonlocal generation_pool
         if not jobs:
             return
+        # Size the dispatch pool to the workers that are actually registered
+        # for this workflow and not marked OFFLINE. A fixed global thread count
+        # can leave excess threads waiting for reservations and obscure whether
+        # every usable GPU has an active request.
+        try:
+            check_ltx_api_workers()
+        except Exception as exc:
+            if status_notifier.get("notify"):
+                status_notifier["notify"](f"Worker refresh before dispatch failed: {exc}")
+        compatible_workers = [
+            worker for worker in list_ltx_api_workers()
+            if str(worker.get("status") or "").upper() != "OFFLINE"
+            and workflow_name in {
+                item.strip() for item in str(worker.get("workflows") or "").split(",")
+                if item.strip()
+            }
+        ]
+        dispatch_slots = min(len(jobs), len(compatible_workers), LTX_MAX_WORKERS)
+        if dispatch_slots < 1:
+            raise RuntimeError(
+                f"No online registered LTX worker supports workflow '{workflow_name}'. "
+                "Refresh workers and register this workflow on at least one worker."
+            )
         generation_pool = concurrent.futures.ThreadPoolExecutor(
-            max_workers=LTX_MAX_WORKERS,
+            max_workers=dispatch_slots,
             thread_name_prefix="ltx-api-section",
         )
-        # Dispatch pending sections concurrently; a worker is reused as soon as
-        # its previous request and download finish.
+        if status_notifier.get("notify"):
+            status_notifier["notify"](
+                f"Dispatching {len(jobs)} pending section(s) across "
+                f"{dispatch_slots} compatible online LTX worker(s). "
+                "Each slot immediately receives the next section after its prior download completes."
+            )
+        # Submit the full ordered queue. The executor runs exactly one task per
+        # available compatible worker; completed slots automatically take the
+        # next queued section without waiting for sequential asset processing.
         for index, section_text, raw_destination, audio_file in jobs:
             _schedule_ltx_section(index, section_text, raw_destination, audio_file)
 
