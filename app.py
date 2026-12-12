@@ -2159,7 +2159,10 @@ def register_ltx_worker_from_ui(api_url, api_key, selected_workflows):
 
 def refresh_ltx_workers_from_ui(selected_workflows=None):
     try:
-        message = check_ltx_api_workers()
+        # An explicit user refresh must probe even workers left in BUSY state.
+        # Confirmed unreachable registrations (including stale BUSY entries)
+        # are removed; background polling remains conservative.
+        message = check_ltx_api_workers(force=True)
     except Exception as exc:
         message = f"LTX API health check failed: {type(exc).__name__}: {exc}"
     choices = list_ltx_api_workflows()
