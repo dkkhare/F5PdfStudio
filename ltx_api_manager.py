@@ -818,12 +818,21 @@ def generate_ltx_api_video(
         deadline = time.monotonic() + max(60, int(timeout))
         started = time.monotonic()
         last_status = "queued"
+        stop_error: list[BaseException | None] = [None]
+
+        def capture_stop_request() -> None:
+            # Once the remote job has been accepted, keep polling its status after
+            # Stop so its worker remains reserved until the GPU job really ends.
+            if should_stop and stop_error[0] is None:
+                try:
+                    should_stop()
+                except BaseException as exc:
+                    stop_error[0] = exc
+
         while time.monotonic() < deadline:
-            if should_stop:
-                should_stop()
+            capture_stop_request()
             time.sleep(max(0.5, min(float(poll_interval), 1.0)))
-            if should_stop:
-                should_stop()
+            capture_stop_request()
             status_url = f"{base}/jobs/{job_id}"
             if on_status:
                 on_status(f"LTX API REQUEST: GET {status_url}")
@@ -845,13 +854,15 @@ def generate_ltx_api_video(
                     f"({int(time.monotonic() - started)}s elapsed)"
                 )
             if last_status in {"failed", "error", "cancelled"}:
+                if stop_error[0] is not None:
+                    raise stop_error[0]
                 raise RuntimeError(
                     f"LTX API job {job_id} failed: "
                     f"{status_data.get('error') or status_data.get('detail') or status_data}"
                 )
             if last_status in {"completed", "complete", "succeeded", "success"}:
-                if should_stop:
-                    should_stop()
+                if stop_error[0] is not None:
+                    raise stop_error[0]
                 result_url = f"{base}/jobs/{job_id}/result"
                 if on_status:
                     on_status(
@@ -872,8 +883,9 @@ def generate_ltx_api_video(
                         f"Downloaded bytes: {len(result_response.content)}"
                     )
                 result_response.raise_for_status()
-                if should_stop:
-                    should_stop()
+                capture_stop_request()
+                if stop_error[0] is not None:
+                    raise stop_error[0]
                 if len(result_response.content) < 1000:
                     raise RuntimeError(
                         "LTX API result endpoint returned an empty or incomplete video."
@@ -882,6 +894,8 @@ def generate_ltx_api_video(
                 if destination.stat().st_size < 1000:
                     raise RuntimeError("Downloaded LTX video is empty or incomplete.")
                 return str(destination.resolve())
+        if stop_error[0] is not None:
+            raise stop_error[0]
         raise TimeoutError(
             f"Timed out waiting for LTX API job {job_id}; last status: {last_status}. "
             "The remote job may still be running."
