@@ -2619,17 +2619,25 @@ def run_video_stage(
                         poetry=is_poetry, book_name=resolved_book_name, author_name=resolved_author_name,
                         audio_path=audio,
                     )
+                    original_path = Path(str(result["path"]))
                     with state_lock:
                         warnings.extend(result.get("warnings", []))
                         completed[index] = {
-                            "path": result["path"],
+                            "path": str(original_path),
                             "duration": result["duration"],
                             "burned": False,
+                            "processed_path": None,
                             "pages": int(assets.get("pages") or 0),
                             "assets": assets,
                             "engine": "short_audio_orange_local",
                         }
                         done_count = len(completed)
+                    save("running")
+                    say(f"Section {index}/{total}: burning title-card logo and labels into processed copy…", done_count)
+                    burned_result = _burn_section_now(index, str(text), original_path, audio, assets)
+                    with state_lock:
+                        completed[index]["processed_path"] = str(burned_result["path"])
+                        completed[index]["processed_duration"] = float(burned_result.get("duration") or result["duration"])
                     save("running")
                     update_stage(directory, "video", "running", done=done_count, total=total, engine=engine,
                                  message=f"Section {index}/{total} finished: {destination.name}")
@@ -2766,7 +2774,23 @@ def run_video_stage(
             }
         entry["assets"] = assets
         entry["burned"] = False
-        save("running")
+        # Resume any section whose clean original/assets were checkpointed but
+        # whose processed copy was not completed before a stop or application exit.
+        processed_path = Path(str(entry.get("processed_path") or (processed_dir / source_path.name)))
+        if not processed_path.is_file() or processed_path.stat().st_size < 1000:
+            try:
+                say(f"Recovering immediate burn for section {idx}/{total}…")
+                burned_result = _burn_section_now(
+                    idx, str(sections[idx - 1]), source_path, audio_path, assets
+                )
+                entry["processed_path"] = str(burned_result["path"])
+                entry["processed_duration"] = float(burned_result.get("duration") or asset_duration)
+                save("running")
+                say(f"Recovered processed copy for section {idx}/{total}.")
+            except Exception as exc:
+                failures.append({"section": idx, "stage": "immediate_burn", "error": str(exc)})
+                save("partial", {"failed_sections": failures})
+                say(f"Immediate burn failed for section {idx}/{total}; original and assets are preserved for retry: {exc}")
         if srt_path.is_file():
             subtitle_files.append(str(srt_path))
     subtitle_files = list(dict.fromkeys(subtitle_files))
@@ -2783,10 +2807,10 @@ def run_video_stage(
     final_clips: list[dict] = []
     if not stopped and len(completed) == total and total and not failures:
         update_stage(directory, "video", "completed", done=total, total=total, engine=engine,
-                     message=f"All {total} original section videos saved; SRT, ASS and overlay PNG assets are ready.")
+                     message=f"All {total} original section videos and their burned processed copies are saved.")
         update_stage(directory, "combine", "not started", done=0, total=total, engine=engine,
-                     message="Ready. Review the subtitle assets, then click Burn and Combine.")
-        say("Original videos and reviewable subtitle/overlay assets are ready. Click Burn and Combine when satisfied.", total)
+                     message="Per-section originals and burned processed copies are ready. Click Burn and Combine only when you want to assemble the final clips.")
+        say("Original videos and burned processed copies are ready. Click Burn and Combine when you want to assemble the final clips.", total)
     elif failures and not stopped:
         failed_numbers = sorted({int(item.get("section", 0)) for item in failures if item.get("section")})
         update_stage(
