@@ -2832,6 +2832,11 @@ def run_video_stage(
         "completed_sections": len(completed),
         "total_sections": total,
         "section_videos": [e["path"] for e in ordered],
+        "processed_section_videos": [
+            str(e.get("processed_path"))
+            for e in ordered
+            if e.get("processed_path") and Path(str(e.get("processed_path"))).is_file()
+        ],
         "final_clips": final_clips,
         "final_video": final_clips[0]["path"] if final_clips else None,
         "subtitle_file": subtitle_file,
