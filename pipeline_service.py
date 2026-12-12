@@ -2605,6 +2605,12 @@ def run_video_stage(
                         destination,
                         audio,
                     )
+                    # Only now release the next LTX dispatch slot. Generation
+                    # stays parallel across workers, but the raw-file backlog is
+                    # bounded by the number of registered compatible workers.
+                    section_processed = getattr(generator, "section_processed", None)
+                    if callable(section_processed):
+                        section_processed(index)
                     say(
                         f"Sequential processing complete for section {index}/{total}; "
                         "moving to the next section.",
