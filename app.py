@@ -2131,6 +2131,7 @@ def _workflow_dropdown_update(choices, label, selected=None):
 
 
 def register_ltx_worker_from_ui(api_url, api_key, selected_workflows):
+    registered = False
     try:
         choices = list_ltx_api_workflows()
         selected = selected_workflows
@@ -2153,6 +2154,7 @@ def register_ltx_worker_from_ui(api_url, api_key, selected_workflows):
         else:
             message = ""
         message += register_ltx_api_worker(api_url, api_key, selected)
+        registered = True
     except Exception as exc:
         message = f"LTX API workflow registration failed: {type(exc).__name__}: {exc}"
     choices = list_ltx_api_workflows()
@@ -2161,8 +2163,8 @@ def register_ltx_worker_from_ui(api_url, api_key, selected_workflows):
         ltx_workers_markdown(),
         _workflow_dropdown_update(choices, "Registration workflows (select one or more discovered JSON files)"),
         _workflow_dropdown_update(choices, "Workflow JSON for video generation"),
-        "",
-        "",
+        "" if registered else (api_url or ""),
+        "" if registered else (api_key or ""),
     )
 
 
