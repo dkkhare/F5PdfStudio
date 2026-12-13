@@ -3282,7 +3282,12 @@ def burn_and_combine_existing_videos(
             and saved_burn.get("output") == file_stamp(destination)
         )
 
-        if not overwrite_existing and (existing_output_matches or legacy_processed_file):
+        # Reuse a processed video only when its recorded burn signature still
+        # matches every input asset and burn setting. Missing output, missing
+        # manifest, or any changed SRT/ASS/logo/bottom-label/source/audio file
+        # forces a fresh burn automatically; the UI's overwrite flag must not
+        # preserve stale output.
+        if existing_output_matches:
             try:
                 duration = float(probe_media(destination).get("duration") or 0.0)
             except Exception:
