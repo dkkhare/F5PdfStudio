@@ -2161,6 +2161,8 @@ def register_ltx_worker_from_ui(api_url, api_key, selected_workflows):
         ltx_workers_markdown(),
         _workflow_dropdown_update(choices, "Registration workflows (select one or more discovered JSON files)"),
         _workflow_dropdown_update(choices, "Workflow JSON for video generation"),
+        "",
+        "",
     )
 
 
@@ -3273,7 +3275,7 @@ with gr.Blocks(title="MandirStudio — Book Production Studio", elem_id="f5pdfst
     register_ltx_worker_button.click(
         fn=register_ltx_worker_from_ui,
         inputs=[ltx_api_url, ltx_api_key, ltx_registration_workflows],
-        outputs=[ltx_worker_action_status, ltx_workers_table, ltx_registration_workflows, ltx23_workflow],
+        outputs=[ltx_worker_action_status, ltx_workers_table, ltx_registration_workflows, ltx23_workflow, ltx_api_url, ltx_api_key],
     )
     refresh_ltx_workers_button.click(
         fn=refresh_ltx_workers_from_ui,
