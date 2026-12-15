@@ -2545,7 +2545,7 @@ def start_remote_ltx23_video_generation(
         try:
             return _remote_video_sections(
                 engine=engine_name, project_dir=project_dir, sections=sections, settings=settings, generator=generate_one,
-                mux_audio=False, require_audio=False, skip_missing_audio=True, burn=burn_text, resolution=output_resolution,
+                mux_audio=False, require_audio=False, skip_missing_audio=not bool(manual_audio_copy), burn=burn_text, resolution=output_resolution,
                 font_name=subtitle_font, font_size=subtitle_font_size, max_clip_minutes=max_clip_minutes,
                 book_name=str(book_name or ""), author_name=str(author_name or ""), notify=notify,
                 selected_sections=selected_section_ids, regenerate_sections=regenerate_section_ids,
