@@ -2299,11 +2299,8 @@ def start_remote_ltx23_video_generation(
     ref_video_copy = (
         _copy_project_asset(ltx23_ref_video, project_dir, "ltx23_ref_video") if has_ref_video else ""
     )
-    try:
-        unload_model()
-        unload_ollama_model("")
-    except Exception:
-        pass
+    # LTX runs on remote workers; unloading local TTS/Ollama models is not a
+    # prerequisite for the API request and previously delayed first dispatch.
 
     def _file_sha(path):
         try:
@@ -2447,39 +2444,52 @@ def start_remote_ltx23_video_generation(
         nonlocal generation_pool, pending_ltx_jobs, ltx_dispatch_slots
         if not jobs:
             return
-        # Size the dispatch pool to workers registered for this workflow.
-        try:
-            check_ltx_api_workers()
-        except Exception as exc:
-            if status_notifier.get("notify"):
-                status_notifier["notify"](f"Worker refresh before dispatch failed: {exc}")
-        compatible_workers = [
-            worker for worker in list_ltx_api_workers()
-            if str(worker.get("status") or "").upper() != "OFFLINE"
-            and workflow_name in {
-                item.strip() for item in str(worker.get("workflows") or "").split(",")
-                if item.strip()
-            }
-        ]
-        dispatch_slots = min(len(jobs), len(compatible_workers), LTX_MAX_WORKERS)
-        if dispatch_slots < 1:
-            raise RuntimeError(
-                f"No online registered LTX worker supports workflow '{workflow_name}'. "
-                "Refresh workers and register this workflow on at least one worker."
+        # Initialize the worker pool once. Do not perform a blocking worker health
+        # refresh here: the UI already has the registered-worker list, and each
+        # worker is validated when generate_ltx_api_video reserves it.
+        if generation_pool is None:
+            compatible_workers = [
+                worker for worker in list_ltx_api_workers()
+                if str(worker.get("status") or "").upper() != "OFFLINE"
+                and workflow_name in {
+                    item.strip() for item in str(worker.get("workflows") or "").split(",")
+                    if item.strip()
+                }
+            ]
+            dispatch_slots = min(len(compatible_workers), LTX_MAX_WORKERS)
+            if dispatch_slots < 1:
+                raise RuntimeError(
+                    f"No online registered LTX worker supports workflow '{workflow_name}'. "
+                    "Refresh workers and register this workflow on at least one worker."
+                )
+            generation_pool = concurrent.futures.ThreadPoolExecutor(
+                max_workers=dispatch_slots,
+                thread_name_prefix="ltx-api-section",
             )
-        generation_pool = concurrent.futures.ThreadPoolExecutor(
-            max_workers=dispatch_slots,
-            thread_name_prefix="ltx-api-section",
-        )
-        pending_ltx_jobs = list(jobs)
-        ltx_dispatch_slots = dispatch_slots
+            ltx_dispatch_slots = dispatch_slots
+
+        # This callback is called twice: first for the fast-start batch, then
+        # after reconciliation for the rest. Append only genuinely new section IDs.
+        queued_ids = {int(job[0]) for job in pending_ltx_jobs}
+        added = 0
+        for job in jobs:
+            section_id = int(job[0])
+            if section_id in generation_futures or section_id in queued_ids:
+                continue
+            pending_ltx_jobs.append(job)
+            queued_ids.add(section_id)
+            added += 1
+
         with ltx_schedule_lock:
-            scheduled = _schedule_until_worker_slots_filled(dispatch_slots)
+            active = sum(1 for future in generation_futures.values() if not future.done())
+            available = max(0, ltx_dispatch_slots - active)
+            scheduled = _schedule_until_worker_slots_filled(available)
         if status_notifier.get("notify"):
             status_notifier["notify"](
-                f"LTX scheduler: {len(jobs)} candidate section(s), "
-                f"{dispatch_slots} compatible worker slot(s), {scheduled} new API job(s) submitted. "
-                f"{len(jobs) - scheduled - len(pending_ltx_jobs)} existing raw file(s) reused/skipped."
+                f"LTX scheduler: {added} new candidate(s) queued; "
+                f"{ltx_dispatch_slots} worker slot(s), {scheduled} newly dispatched now, "
+                f"{len(pending_ltx_jobs)} waiting. First eligible requests are not held "
+                "behind the full-project reconciliation scan."
             )
 
     def _dispatch_next_ltx_job():
