@@ -1097,6 +1097,8 @@ def start_generation(
     nfe_steps,
     create_mp3,
     ollama_model,
+    audio_regeneration_mode="resume_missing",
+    audio_regeneration_sections="",
 ):
     if not corrected_text:
         raise gr.Error("Extract and correct the document text first.")
@@ -1231,6 +1233,38 @@ def start_generation(
             f"Allowed: {int(maximum_characters)} characters"
         )
 
+    # Resolve the requested audio regeneration scope against the canonical section list.
+    regeneration_mode = str(audio_regeneration_mode or "resume_missing").strip().lower()
+    if regeneration_mode not in {"resume_missing", "all", "selected"}:
+        raise gr.Error("Choose Resume Missing, Regenerate All, or Regenerate Selected Sections.")
+    if regeneration_mode == "all":
+        regenerate_section_numbers = list(range(1, len(sections) + 1))
+    elif regeneration_mode == "selected":
+        raw_numbers = re.split(r"[,;\\s]+", str(audio_regeneration_sections or "").strip())
+        try:
+            regenerate_section_numbers = sorted({int(value) for value in raw_numbers if value})
+        except ValueError as exc:
+            raise gr.Error("Enter section numbers separated by commas, for example: 12, 18, 25.") from exc
+        invalid_numbers = [n for n in regenerate_section_numbers if n < 1 or n > len(sections)]
+        if not regenerate_section_numbers or invalid_numbers:
+            raise gr.Error(
+                f"Selected section numbers must be between 1 and {len(sections)}. "
+                f"Invalid: {invalid_numbers or 'no section numbers entered'}."
+            )
+    else:
+        regenerate_section_numbers = []
+        for section_number in range(1, len(sections) + 1):
+            audio_path = pipeline.audio_section_path(project_directory, section_number)
+            valid_audio = False
+            if audio_path.is_file() and audio_path.stat().st_size > 44:
+                try:
+                    with wave.open(str(audio_path), "rb") as audio_file:
+                        valid_audio = audio_file.getnframes() > 0 and audio_file.getframerate() > 0
+                except (OSError, wave.Error):
+                    valid_audio = False
+            if not valid_audio:
+                regenerate_section_numbers.append(section_number)
+
     clear_control_flags()
     ollama_unload_message = unload_ollama_model(ollama_model)
 
@@ -1303,6 +1337,7 @@ def start_generation(
                 poetry_line_pause_ms=int(poetry_line_pause_duration),
                 device_choice=device_choice,
                 resume=True,
+                regenerate_sections=regenerate_section_numbers,
                 seed=int(seed),
                 nfe_steps=int(nfe_steps),
                 create_mp3=bool(create_mp3),
@@ -1322,7 +1357,8 @@ def start_generation(
         f"Output: {project_directory}\n"
         f"Sections: {len(sections)}\n"
         f"Largest section: {largest_section} characters\n"
-        f"Target characters: {int(maximum_characters)}"
+        f"Target characters: {int(maximum_characters)}\n"
+        f"Regeneration mode: {regeneration_mode}; selected sections: {regenerate_section_numbers if regenerate_section_numbers else 'missing/invalid only'}"
         + (" (Drama target; dialogues kept whole up to 2000 chars)" if normalized_book_type == "drama" else "")
         + f"\n\n{ollama_unload_message}"
     )
@@ -2968,6 +3004,21 @@ with gr.Blocks(title="MandirStudio — Book Production Studio", elem_id="f5pdfst
         with gr.Group(visible=False) as voicebox_refresh_group:
             refresh_voicebox_button = gr.Button("Refresh Voicebox profiles")
         with gr.Row():
+            audio_regeneration_mode = gr.Dropdown(
+                choices=[
+                    ("Resume — generate missing/invalid audio only", "resume_missing"),
+                    ("Regenerate ALL audio sections", "all"),
+                    ("Regenerate specific section numbers", "selected"),
+                ],
+                value="resume_missing",
+                label="Audio regeneration mode",
+            )
+            audio_regeneration_sections = gr.Textbox(
+                label="Section numbers (for specific regeneration)",
+                placeholder="Example: 12, 18, 25",
+                scale=1,
+            )
+        with gr.Row():
             generate_button = gr.Button("Generate / Resume Audio", variant="primary")
             pause_button = gr.Button("Pause after current section")
             resume_button = gr.Button("Resume")
@@ -3318,7 +3369,7 @@ with gr.Blocks(title="MandirStudio — Book Production Studio", elem_id="f5pdfst
     check_ltx_colab_button.click(fn=check_colab_from_ui, inputs=[video_colab_url, video_colab_token], outputs=ltx_status)
     check_video_colab_button.click(fn=check_colab_from_ui, inputs=[video_colab_url, video_colab_token], outputs=video_colab_status)
 
-    generate_button.click(fn=start_generation, inputs=[extracted_text, section_preview, book_type, book_name, part_number, author_name, reference_audio, reference_transcript, project_name, max_characters, tts_engine, voicestudio_voice, voicebox_profile, voicebox_language, voicebox_model_size, voicebox_engine, sarvam_speaker, sarvam_api_key, fish_reference_id, chatterbox_url, chatterbox_model_pack, chatterbox_language, gemini_api_key_audio, gemini_audio_model, gemini_voice_id, colab_url, colab_token, speech_speed, pause_duration, poetry_line_pause_duration, device_choice, seed, nfe_steps, create_mp3, ollama_model], outputs=[progress_status, section_diagnostic, final_audio, wav_download, mp3_download, audio_progress_bar], concurrency_limit=1, concurrency_id="generation")
+    generate_button.click(fn=start_generation, inputs=[extracted_text, section_preview, book_type, book_name, part_number, author_name, reference_audio, reference_transcript, project_name, max_characters, tts_engine, voicestudio_voice, voicebox_profile, voicebox_language, voicebox_model_size, voicebox_engine, sarvam_speaker, sarvam_api_key, fish_reference_id, chatterbox_url, chatterbox_model_pack, chatterbox_language, gemini_api_key_audio, gemini_audio_model, gemini_voice_id, colab_url, colab_token, speech_speed, pause_duration, poetry_line_pause_duration, device_choice, seed, nfe_steps, create_mp3, ollama_model, audio_regeneration_mode, audio_regeneration_sections], outputs=[progress_status, section_diagnostic, final_audio, wav_download, mp3_download, audio_progress_bar], concurrency_limit=1, concurrency_id="generation")
     pause_button.click(fn=request_pause, inputs=[], outputs=progress_status, concurrency_id="generation_controls")
     resume_button.click(fn=request_resume, inputs=[], outputs=progress_status, concurrency_id="generation_controls")
     stop_button.click(fn=request_stop, inputs=[], outputs=progress_status, concurrency_id="generation_controls")
