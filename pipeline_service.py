@@ -2207,6 +2207,8 @@ def run_video_stage(
     notify: Optional[Callable[..., None]] = None,
     upscale_4k: bool = True,
     freeze_after_audio: bool = True,
+    selected_sections: Optional[list[int]] = None,
+    regenerate_sections: Optional[list[int]] = None,
     **kwargs: Any,
 ) -> dict:
     is_poetry = bool(poetry or poetry_mode)
@@ -2255,6 +2257,9 @@ def run_video_stage(
         previous = _read_json(compat_file)
 
     completed: dict[int, dict] = {}
+    selected_set = {int(value) for value in (selected_sections or []) if 1 <= int(value) <= total}
+    selected_set = selected_set or None
+    regenerate_set = {int(value) for value in (regenerate_sections or []) if 1 <= int(value) <= total}
     if previous.get("signature") == signature:
         for key, entry in (previous.get("sections") or {}).items():
             if (
@@ -2263,6 +2268,23 @@ def run_video_stage(
                 and Path(str(entry.get("path", ""))).is_file()
             ):
                 completed[int(key)] = entry
+
+    # Explicit regeneration archives old outputs instead of deleting or overwriting them.
+    if regenerate_set:
+        previous_dir.mkdir(parents=True, exist_ok=True)
+        archive_stamp = time.strftime("%Y%m%d_%H%M%S")
+        for section_id in sorted(regenerate_set):
+            completed.pop(section_id, None)
+            canonical = video_section_path(directory, section_id)
+            processed = video_dir / "processed" / canonical.name
+            for old_path in (canonical, processed):
+                if old_path.is_file():
+                    archived = previous_dir / f"{old_path.stem}_regenerated_{archive_stamp}{old_path.suffix}"
+                    counter = 1
+                    while archived.exists():
+                        archived = previous_dir / f"{old_path.stem}_regenerated_{archive_stamp}_{counter}{old_path.suffix}"
+                        counter += 1
+                    old_path.replace(archived)
 
     state_lock = threading.RLock()
     warnings: list[str] = []
@@ -2357,7 +2379,7 @@ def run_video_stage(
         # processed/ copy. Never burn over, rename, or delete the original.
         if not dest_path.is_file():
             raw_path.replace(dest_path)
-        elif raw_path.is_file():
+        elif raw_path.is_file() and raw_path.resolve() != dest_path.resolve():
             raw_path.unlink()
         video_info = probe_media(dest_path)
         duration = float(video_info.get("duration") or 0.0)
@@ -2556,6 +2578,8 @@ def run_video_stage(
     if callable(prepare_generator):
         pending_jobs = []
         for pending_index, pending_text in enumerate(sections, start=1):
+            if selected_set is not None and pending_index not in selected_set:
+                continue
             pending_destination = video_section_path(directory, pending_index)
             if pending_index in completed:
                 continue
@@ -2586,6 +2610,8 @@ def run_video_stage(
 
     try:
         for index, text in enumerate(sections, start=1):
+            if selected_set is not None and index not in selected_set:
+                continue
             check(after_section=False)
             # Re-check any completed background burn tasks and propagate errors immediately
             for b_idx, fut in list(burn_futures.items()):
@@ -2687,8 +2713,9 @@ def run_video_stage(
                     if raw.exists() and not callable(prepare_generator):
                         raw.unlink()
                     say(f"{engine}: generating section {index}/{total} ({destination.name})")
-                    generator(index, str(text), raw, audio)
-                    if not raw.is_file() or raw.stat().st_size < 1000:
+                    generated_path = generator(index, str(text), raw, audio)
+                    original_source = Path(str(generated_path)) if generated_path and Path(str(generated_path)).is_file() else raw
+                    if not original_source.is_file() or original_source.stat().st_size < 1000:
                         raise RuntimeError(f"{engine} finished section {index} but no usable MP4 was created.")
                     # Save the original and prepare reviewable assets synchronously,
                     # preserving strict numerical section order.
@@ -2700,7 +2727,7 @@ def run_video_stage(
                     _burn_worker(
                         index,
                         str(text),
-                        raw,
+                        original_source,
                         destination,
                         audio,
                     )
