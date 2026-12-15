@@ -911,6 +911,10 @@ def generate_audiobook(
         output_format = "both" if bool(kwargs["create_mp3"]) else "wav"
 
     provider_engine = str(kwargs.get("provider_engine") or "f5tts").strip().lower()
+    regenerate_sections = {
+        int(value) for value in (kwargs.get("regenerate_sections") or [])
+        if str(value).strip().isdigit() and 1 <= int(value) <= len(_normalise_sections(sections))
+    }
     voicestudio_voice = str(kwargs.get("voicestudio_voice") or "default").strip()
     sarvam_api_key = str(kwargs.get("sarvam_api_key") or "").strip()
     sarvam_speaker = str(kwargs.get("sarvam_speaker") or "shubh").strip().lower()
@@ -1042,7 +1046,7 @@ def generate_audiobook(
     try:
         for ordinal, section in enumerate(normalised, start=1):
             section_file = _pipeline.audio_section_path(destination, ordinal)
-            if resume and ordinal in completed and section_file.exists():
+            if resume and ordinal in completed and section_file.exists() and ordinal not in regenerate_sections:
                 section_files.append(str(section_file.resolve()))
                 _notify(
                     progress_callback,
