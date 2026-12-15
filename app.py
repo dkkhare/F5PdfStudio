@@ -1484,6 +1484,7 @@ def _remote_video_sections(
     *, engine, project_dir, sections, settings, generator, mux_audio=False, require_audio=False,
     burn=True, resolution="1920x1080", font_name="Nirmala UI", font_size=28, max_clip_minutes=10.0,
     book_name="", author_name="", notify=None, selected_sections=None, regenerate_sections=None,
+    skip_missing_audio=False,
 ):
     import inspect
     from video_service import _wait_for_video_controls, _video_pause_event
@@ -1509,6 +1510,7 @@ def _remote_video_sections(
         control_check=lambda: _wait_for_video_controls(None), is_paused=_video_pause_event.is_set,
         stop_exceptions=(VideoGenerationStopped,), notify=notify,
         selected_sections=selected_sections, regenerate_sections=regenerate_sections,
+        skip_missing_audio=bool(skip_missing_audio),
     )
     result["checkpoint_file"] = result["checkpoint_file"]
     return result
@@ -2543,7 +2545,7 @@ def start_remote_ltx23_video_generation(
         try:
             return _remote_video_sections(
                 engine=engine_name, project_dir=project_dir, sections=sections, settings=settings, generator=generate_one,
-                mux_audio=False, require_audio=not manual_audio_copy, burn=burn_text, resolution=output_resolution,
+                mux_audio=False, require_audio=False, skip_missing_audio=True, burn=burn_text, resolution=output_resolution,
                 font_name=subtitle_font, font_size=subtitle_font_size, max_clip_minutes=max_clip_minutes,
                 book_name=str(book_name or ""), author_name=str(author_name or ""), notify=notify,
                 selected_sections=selected_section_ids, regenerate_sections=regenerate_section_ids,
