@@ -2445,6 +2445,43 @@ def run_video_stage(
                      message=f"Section {idx}/{total}: original saved in sections/ and branded copy saved in processed/.")
         say(f"Section {idx}/{total} burned successfully; both original and processed copies are ready.", done_count)
 
+    # FAST START: submit the first eligible LTX jobs before the expensive full-project
+    # reconciliation below. Existing canonical/processed outputs and checkpointed
+    # sections are skipped, so this never pays to regenerate an existing clip.
+    prepare_generator = getattr(generator, "prepare_generator", None)
+    if callable(prepare_generator):
+        early_jobs = []
+        for early_index, early_text in enumerate(sections, start=1):
+            if selected_set is not None and early_index not in selected_set:
+                continue
+            if early_index in completed:
+                continue
+            early_destination = video_section_path(directory, early_index)
+            early_processed = processed_dir / early_destination.name
+            if early_destination.exists() or early_processed.exists():
+                continue
+            early_audio = audio_files[early_index - 1]
+            if not early_audio or not Path(str(early_audio)).is_file():
+                continue
+            try:
+                early_audio_seconds = float(probe_media(early_audio).get("duration") or 0.0)
+            except Exception:
+                continue
+            if 0.0 < early_audio_seconds < SHORT_AUDIO_MAX_SECONDS:
+                continue
+            early_raw = work_dir / f"{early_destination.stem}_raw.mp4"
+            early_jobs.append((early_index, str(early_text), early_raw, early_audio))
+            if len(early_jobs) >= 8:
+                break
+        if early_jobs:
+            update_stage(
+                directory, "video", "running", done=len(completed), total=total, engine=engine,
+                message=f"Fast-start dispatch: submitting the first {len(early_jobs)} eligible LTX section(s) before background reconciliation.",
+            )
+            save("running", {"current_action": "dispatching first LTX API requests"})
+            say(f"Fast-start: dispatching the first {len(early_jobs)} eligible LTX request(s) now; full reconciliation will continue afterward.")
+            prepare_generator(early_jobs)
+
     # Recover complete LTX downloads left in the work folder when a previous run
     # stopped before the generator callback could promote them. Treat each file as
     # an original section video: validate it, prepare its assets, and checkpoint it
@@ -2577,7 +2614,6 @@ def run_video_stage(
 
     # Only dispatch after all existing downloads and section videos have been
     # reconciled. LTX workers write directly to the normal *_raw.mp4 filenames.
-    prepare_generator = getattr(generator, "prepare_generator", None)
     if callable(prepare_generator):
         pending_jobs = []
         for pending_index, pending_text in enumerate(sections, start=1):
