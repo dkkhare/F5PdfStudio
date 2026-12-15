@@ -2226,8 +2226,17 @@ def run_video_stage(
     resolved_author_name = str(kwargs.get("author_name") or meta_author or "").strip()
     total = len(sections)
     prefix = prefix_for(directory)
+    # Migrate legacy names once, then resolve the normal case with direct
+    # existence checks. Calling find_audio_section for every section repeated
+    # the same full-directory migration scan hundreds of times on large books.
     migrate_legacy_audio(directory)
-    audio_files = [find_audio_section(directory, index) for index in range(1, total + 1)]
+    audio_files: list[Optional[Path]] = []
+    for index in range(1, total + 1):
+        canonical_audio = audio_section_path(directory, index)
+        audio_files.append(
+            canonical_audio if canonical_audio.is_file()
+            else find_audio_section(directory, index)
+        )
     if require_audio and not skip_missing_audio:
         missing = [index + 1 for index, file in enumerate(audio_files) if file is None]
         if missing:
