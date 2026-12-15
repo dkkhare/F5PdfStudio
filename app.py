@@ -1240,7 +1240,7 @@ def start_generation(
     if regeneration_mode == "all":
         regenerate_section_numbers = list(range(1, len(sections) + 1))
     elif regeneration_mode == "selected":
-        raw_numbers = re.split(r"[,;\\s]+", str(audio_regeneration_sections or "").strip())
+        raw_numbers = re.split(r"[,;\s]+", str(audio_regeneration_sections or "").strip())
         try:
             regenerate_section_numbers = sorted({int(value) for value in raw_numbers if value})
         except ValueError as exc:
