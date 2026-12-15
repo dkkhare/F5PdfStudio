@@ -2277,7 +2277,9 @@ def run_video_stage(
             completed.pop(section_id, None)
             canonical = video_section_path(directory, section_id)
             processed = video_dir / "processed" / canonical.name
-            for old_path in (canonical, processed):
+            raw_download = work_dir / f"{canonical.stem}_raw.mp4"
+            queued_download = work_dir / f"{canonical.stem}_raw_queued.mp4"
+            for old_path in (canonical, processed, raw_download, queued_download):
                 if old_path.is_file():
                     archived = previous_dir / f"{old_path.stem}_regenerated_{archive_stamp}{old_path.suffix}"
                     counter = 1
