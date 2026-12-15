@@ -2190,6 +2190,7 @@ def run_video_stage(
     generator: Callable[[int, str, Path, Optional[Path]], Any],
     settings: dict,
     require_audio: bool = True,
+    skip_missing_audio: bool = False,
     mux_audio: bool = False,
     burn: bool = True,
     width: int = 1920,
@@ -2220,7 +2221,7 @@ def run_video_stage(
     prefix = prefix_for(directory)
     migrate_legacy_audio(directory)
     audio_files = [find_audio_section(directory, index) for index in range(1, total + 1)]
-    if require_audio:
+    if require_audio and not skip_missing_audio:
         missing = [index + 1 for index, file in enumerate(audio_files) if file is None]
         if missing:
             example = audio_section_path(directory, missing[0]).name
@@ -2590,7 +2591,9 @@ def run_video_stage(
             pending_processed = processed_dir / pending_destination.name
             if pending_destination.exists() or pending_processed.exists():
                 continue
-            pending_audio = audio_files[pending_index - 1]
+            pending_audio = find_audio_section(directory, pending_index) if skip_missing_audio else audio_files[pending_index - 1]
+            if skip_missing_audio and (not pending_audio or not Path(str(pending_audio)).is_file()):
+                continue
             if pending_audio and Path(str(pending_audio)).is_file():
                 try:
                     pending_audio_seconds = float(probe_media(pending_audio).get("duration") or 0.0)
@@ -2643,7 +2646,11 @@ def run_video_stage(
                 say(f"Section {index}/{total}: existing MP4 preserved; no API request sent.")
                 continue
 
-            audio = audio_files[index - 1]
+            audio = find_audio_section(directory, index) if skip_missing_audio else audio_files[index - 1]
+            if skip_missing_audio and (not audio or not Path(str(audio)).is_file()):
+                say(f"Section {index}/{total}: audio is not available yet; skipping it for this parallel run. It can be generated on Video Resume after its audio is ready.")
+                continue
+            audio_files[index - 1] = audio
             audio_sec = float(probe_media(audio)["duration"] or 0.0) if (audio and Path(str(audio)).is_file()) else 0.0
             is_short_audio = bool(audio and Path(str(audio)).is_file() and audio_sec > 0.0 and audio_sec < SHORT_AUDIO_MAX_SECONDS)
 
