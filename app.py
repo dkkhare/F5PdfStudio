@@ -1447,7 +1447,7 @@ def _parse_resolution(value, default=(1920, 1080)):
 def _remote_video_sections(
     *, engine, project_dir, sections, settings, generator, mux_audio=False, require_audio=False,
     burn=True, resolution="1920x1080", font_name="Nirmala UI", font_size=28, max_clip_minutes=10.0,
-    book_name="", author_name="", notify=None,
+    book_name="", author_name="", notify=None, selected_sections=None, regenerate_sections=None,
 ):
     import inspect
     from video_service import _wait_for_video_controls, _video_pause_event
@@ -1472,6 +1472,7 @@ def _remote_video_sections(
         book_name=str(book_name or ""), author_name=str(author_name or ""),
         control_check=lambda: _wait_for_video_controls(None), is_paused=_video_pause_event.is_set,
         stop_exceptions=(VideoGenerationStopped,), notify=notify,
+        selected_sections=selected_sections, regenerate_sections=regenerate_sections,
     )
     result["checkpoint_file"] = result["checkpoint_file"]
     return result
@@ -2207,6 +2208,7 @@ def start_remote_ltx23_video_generation(
     ltx23_extra_positive="", ltx23_extra_negative="", ltx23_cfg=1.0,
     burn_text=True, output_resolution="1920x1080", subtitle_font="Nirmala UI", subtitle_font_size=28,
     max_clip_minutes=10.0,
+    regeneration_mode="Resume / Missing", section_numbers="",
 ):
     if not project_name or not str(project_name).strip():
         raise gr.Error("Enter the project name first.")
@@ -2222,6 +2224,30 @@ def start_remote_ltx23_video_generation(
     sections = _video_sections(project_dir, corrected_text)
     if not sections:
         raise gr.Error("No video sections could be prepared.")
+    mode = str(regeneration_mode or "Resume / Missing").strip()
+    selected_section_ids = None
+    regenerate_section_ids = []
+    if mode == "Regenerate All":
+        selected_section_ids = list(range(1, len(sections) + 1))
+        regenerate_section_ids = list(selected_section_ids)
+    elif mode == "Regenerate Selected":
+        try:
+            selected_section_ids = sorted({int(value) for value in re.split(r"[,;\s]+", str(section_numbers or "").strip()) if value})
+        except ValueError as exc:
+            raise gr.Error("Enter section numbers separated by commas, e.g. 696,701,705.") from exc
+        if not selected_section_ids or any(value < 1 or value > len(sections) for value in selected_section_ids):
+            raise gr.Error(f"Enter valid section numbers from 1 to {len(sections)}.")
+        regenerate_section_ids = list(selected_section_ids)
+    elif mode == "Regenerate Missing":
+        video_root = pipeline.video_directory(project_dir)
+        selected_section_ids = []
+        for section_id in range(1, len(sections) + 1):
+            canonical = pipeline.video_section_path(project_dir, section_id)
+            processed = video_root / "processed" / canonical.name
+            if not canonical.is_file() or not processed.is_file():
+                selected_section_ids.append(section_id)
+        if not selected_section_ids:
+            raise gr.Error("Audit found no missing original or processed section videos.")
 
     chosen_image = ltx23_image if ltx23_image and Path(str(ltx23_image)).is_file() else poet_image
     image_copy = (
@@ -2347,7 +2373,22 @@ def start_remote_ltx23_video_generation(
         # sequential local burn loop eventually reaches this section. This
         # keeps faster workers productive while earlier sections are still
         # downloading or being processed locally.
-        future.add_done_callback(lambda _done: _dispatch_next_ltx_job())
+        def _promote_download_when_ready(done_future, section_id=index, raw_file=raw_destination):
+            try:
+                done_future.result()
+                if _usable_raw_video(raw_file):
+                    canonical = pipeline.video_section_path(project_dir, section_id)
+                    canonical.parent.mkdir(parents=True, exist_ok=True)
+                    if not canonical.exists():
+                        raw_file.replace(canonical)
+                        if status_notifier.get("notify"):
+                            status_notifier["notify"](f"Section {section_id}: downloaded original promoted immediately to video/sections; local burn will follow.")
+            except Exception as exc:
+                if status_notifier.get("notify"):
+                    status_notifier["notify"](f"Section {section_id}: download promotion deferred for recovery: {exc}")
+            finally:
+                _dispatch_next_ltx_job()
+        future.add_done_callback(_promote_download_when_ready)
         if status_notifier.get("notify"):
             status_notifier["notify"](
                 f"Submitted section {index}/{len(sections)} to the LTX dispatch queue. "
@@ -2438,10 +2479,17 @@ def start_remote_ltx23_video_generation(
                     # Keep the main production loop responsive to Stop while
                     # the remote GPU job is still finishing in its own thread.
                     _wait_for_video_controls(None)
+        canonical = pipeline.video_section_path(project_dir, index)
+        if canonical.is_file() and _usable_raw_video(canonical):
+            return str(canonical)
         if not _usable_raw_video(destination):
             raise RuntimeError(
-                f"LTX worker finished section {index}, but its normal raw video is missing or invalid."
+                f"LTX worker finished section {index}, but neither the promoted original nor raw download is valid."
             )
+        if not canonical.exists():
+            canonical.parent.mkdir(parents=True, exist_ok=True)
+            destination.replace(canonical)
+            return str(canonical)
         return str(destination)
 
     generate_one.prepare_generator = prepare_ltx_jobs
@@ -2462,6 +2510,7 @@ def start_remote_ltx23_video_generation(
                 mux_audio=False, require_audio=not manual_audio_copy, burn=burn_text, resolution=output_resolution,
                 font_name=subtitle_font, font_size=subtitle_font_size, max_clip_minutes=max_clip_minutes,
                 book_name=str(book_name or ""), author_name=str(author_name or ""), notify=notify,
+                selected_sections=selected_section_ids, regenerate_sections=regenerate_section_ids,
             )
         finally:
             if generation_pool is not None:
@@ -3121,7 +3170,15 @@ with gr.Blocks(title="MandirStudio — Book Production Studio", elem_id="f5pdfst
                 sources=["upload"],
             )
             with gr.Row():
-                generate_ltx23_button = gr.Button("Generate / Resume LTX video", variant="primary")
+                ltx23_regeneration_mode = gr.Dropdown(
+                    choices=["Resume / Missing", "Regenerate Missing", "Regenerate All", "Regenerate Selected"],
+                    value="Resume / Missing", label="Video generation action",
+                )
+                ltx23_section_numbers = gr.Textbox(
+                    label="Section numbers (for Regenerate Selected)", placeholder="e.g. 696,701,705",
+                )
+            with gr.Row():
+                generate_ltx23_button = gr.Button("Run selected video action", variant="primary")
             ltx23_current_status = gr.Textbox(
                 label="CURRENT VIDEO PRODUCTION STATUS — live details",
                 value="Ready. Generate / Resume to start video production.",
@@ -3322,6 +3379,7 @@ with gr.Blocks(title="MandirStudio — Book Production Studio", elem_id="f5pdfst
             ltx23_audio, ltx23_ref_video, ltx23_workflow,
             ltx23_extra_positive, ltx23_extra_negative, ltx23_cfg,
             burn_subtitles, output_resolution, subtitle_font, subtitle_font_size, max_clip_minutes,
+            ltx23_regeneration_mode, ltx23_section_numbers,
         ],
         outputs=[ltx23_status, ltx23_current_status, ltx23_preview, ltx23_download],
         concurrency_limit=1,
