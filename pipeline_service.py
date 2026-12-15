@@ -2153,13 +2153,20 @@ def generate_in_pieces(
             pass
 
 
-def _file_fingerprint(path: Any) -> str:
+def _file_fingerprint(path: Any, *, fast: bool = False) -> str:
     if not path:
         return ""
     file = Path(str(path))
     if not file.is_file():
         return str(path)
     stat = file.stat()
+    # Audio projects can contain hundreds of large WAV files. Reading every
+    # byte just to build the video checkpoint signature delayed the first LTX
+    # request by minutes. Size + nanosecond mtime is a cheap per-file identity
+    # for audio inputs; retain content hashing for the small number of visual
+    # reference assets where exact content identity is more important.
+    if fast:
+        return f"{stat.st_size}:{stat.st_mtime_ns}"
     if stat.st_size <= 50 * 1024 * 1024:
         digest = hashlib.sha256()
         with file.open("rb") as handle:
@@ -2174,7 +2181,7 @@ def video_signature(engine: str, sections: list[str], settings: dict, audio_file
         "engine": engine,
         "sections": [str(item) for item in sections],
         "settings": {k: v for k, v in settings.items() if not str(k).startswith("_")},
-        "audio": [_file_fingerprint(path) if path else "" for path in audio_files],
+        "audio": [_file_fingerprint(path, fast=True) if path else "" for path in audio_files],
     }
     for key in ("image", "reference_video"):
         if settings.get(key):
