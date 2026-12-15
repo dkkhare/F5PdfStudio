@@ -2323,6 +2323,9 @@ def start_remote_ltx23_video_generation(
     base_prompt = str(ltx23_prompt or "").strip()
     status_notifier = {"notify": None}
 
+    # Shared by the LTX worker and the synchronous pipeline waiter below.
+    from video_service import _wait_for_video_controls
+
     generation_pool = None
     generation_futures = {}
     pending_ltx_jobs = []
