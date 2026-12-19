@@ -3343,13 +3343,18 @@ def burn_and_combine_existing_videos(
     processed_dir.mkdir(parents=True, exist_ok=True)
     assets_dir.mkdir(parents=True, exist_ok=True)
 
-    def notify(message: str, done: int) -> None:
+    def notify(message: str, done: int, percent: Optional[float] = None) -> None:
         if progress_callback:
             try:
-                progress_callback(str(message), int(done), len(raw_files))
+                progress_callback(str(message), int(done), len(raw_files), percent)
             except TypeError:
                 try:
-                    progress_callback(str(message))
+                    progress_callback(str(message), int(done), len(raw_files))
+                except TypeError:
+                    try:
+                        progress_callback(str(message))
+                    except Exception:
+                        pass
                 except Exception:
                     pass
             except Exception:
