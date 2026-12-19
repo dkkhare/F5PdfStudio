@@ -3394,17 +3394,38 @@ def burn_and_combine_existing_videos(
     if not raw_files:
         raise RuntimeError(f"No original section videos were found in {section_dir}.")
     checkpoint_sections = checkpoint.get("sections") or {}
-    title_serials = {
-        serial for serial, _file in indexed_files
-        if str((checkpoint_sections.get(str(serial)) or {}).get("engine") or "").casefold()
-        in {"short_audio_orange_local", "orange_title_card"}
-    }
+    title_serials: set[int] = set()
+    for serial, title_file in indexed_files:
+        title_entry = checkpoint_sections.get(str(serial)) or {}
+        title_engine = str(title_entry.get("engine") or "").casefold()
+        is_orange_title = title_engine in {"short_audio_orange_local", "orange_title_card"}
+        if not is_orange_title:
+            title_audio = find_audio_section(directory, serial)
+            if title_audio and Path(str(title_audio)).is_file():
+                try:
+                    title_audio_duration = float(probe_media(title_audio).get("duration") or 0.0)
+                    is_orange_title = 0.0 < title_audio_duration < SHORT_AUDIO_MAX_SECONDS
+                except Exception:
+                    is_orange_title = False
+        if is_orange_title:
+            title_serials.add(serial)
+
     checkpoint_paths_rebased = False
     for source in raw_files:
         section_index = _normalized_video_serial(source)
         if section_index is None:
             raise RuntimeError(f"Cannot determine the normalized section serial for {source.name}.")
         saved_entry = checkpoint_sections.get(str(section_index)) or {}
+        if not saved_entry and source.parent.resolve() == section_dir.resolve():
+            # Canonical video/sections is the clean-original store. Recover an
+            # omitted per-section checkpoint record without touching the MP4.
+            saved_entry = {
+                "path": str(source),
+                "burned": False,
+                "engine": "recovered_canonical_original",
+            }
+            checkpoint_sections[str(section_index)] = saved_entry
+            checkpoint_paths_rebased = True
         saved_path_value = str(saved_entry.get("path") or "").strip()
         saved_path = Path(saved_path_value).expanduser() if saved_path_value else None
         if saved_path is not None and not saved_path.is_absolute():
