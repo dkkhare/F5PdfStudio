@@ -94,11 +94,35 @@ def _read_json(path: Path) -> dict:
 
 
 def _atomic_json(path: Path, value: dict) -> None:
+    """Write JSON atomically without sharing a temporary filename between workers.
+
+    On Windows, antivirus/indexing and concurrent readers can briefly deny the
+    final replace. Use a per-write temp file and retry that transient lock.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary.replace(path)
+    temporary = path.with_name(
+        f"{path.name}.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp"
+    )
+    payload = json.dumps(value, ensure_ascii=False, indent=2)
+    try:
+        temporary.write_text(payload, encoding="utf-8")
+        delay = 0.05
+        for attempt in range(10):
+            try:
+                os.replace(str(temporary), str(path))
+                return
+            except PermissionError:
+                if attempt == 9:
+                    raise
+                time.sleep(delay)
+                delay = min(delay * 1.7, 0.5)
+    finally:
+        try:
+            if temporary.exists():
+                temporary.unlink()
+        except OSError:
+            pass
 
 
 def project_meta(project_dir: Any) -> tuple[str, str, str]:
