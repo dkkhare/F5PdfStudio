@@ -2798,16 +2798,24 @@ def combine_finished_videos(project_directory, max_minutes, transition_type, ove
     result = outcome["result"]
     clips = [clip["path"] for clip in result["final_clips"]]
     processed_sections = list(result.get("processed_section_videos") or [])
-    downloads = processed_sections + clips
+    titlewise_clips = list(result.get("titlewise_clips") or [])
+    titlewise_paths = [item["path"] for item in titlewise_clips]
+    downloads = processed_sections + titlewise_paths + clips
     text = (
         f"Burn and Combine completed: {result.get('burned_section_count', 0)} newly burned, "
         f"{result.get('skipped_section_count', 0)} existing processed videos reused. "
-        "The processed outputs were combined with "
-        + str(transition_type or "Crossfade") + " transitions (a section is never cut).\n"
+        "Orange-title-wise clips were created first; final clips combine whole title-wise clips "
+        "without splitting any title or changing section serials. Existing transitions and audio synchronization are preserved.\n"
         f"Processed folder: {result.get('output_directory', '')}\n"
+        "TITLE-WISE CLIPS:\n"
         + "\n".join(
-            f"  {Path(c['path']).name}  sections {c['sections'][0]}-{c['sections'][-1]}  {c['seconds'] / 60:.1f} min"
-            for c in result["final_clips"]
+            f"  {Path(item['path']).name}  sections {item['first_serial']:04d}-{item['last_serial']:04d}  {item['seconds'] / 60:.1f} min"
+            for item in titlewise_clips
+        )
+        + "\nFINAL CLIPS:\n"
+        + "\n".join(
+            f"  {Path(item['path']).name}  sections {item['sections'][0]:04d}-{item['sections'][-1]:04d}  {item['seconds'] / 60:.1f} min"
+            for item in result["final_clips"]
         )
         + f"\nProcessed section videos: {len(processed_sections)}"
     )
