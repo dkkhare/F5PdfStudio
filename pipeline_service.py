@@ -1929,6 +1929,172 @@ def _concat_line(path: Path) -> str:
     return f"file '{value}'"
 
 
+
+def _run_ffmpeg_with_progress(
+    command: list[str],
+    expected_seconds: float,
+    progress_callback: Optional[Callable[[float], Any]] = None,
+) -> subprocess.CompletedProcess:
+    """Run FFmpeg with machine-readable progress while keeping stderr diagnostics."""
+    cmd = list(command)
+    if cmd and "-progress" not in cmd:
+        # Insert before the output path so FFmpeg reports progress on stdout.
+        cmd[-1:-1] = ["-progress", "pipe:1", "-nostats"]
+    process = subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace", bufsize=1,
+    )
+    last_percent = -1
+    try:
+        assert process.stdout is not None
+        for line in process.stdout:
+            line = line.strip()
+            if line.startswith("out_time_ms="):
+                try:
+                    seconds = int(line.split("=", 1)[1]) / 1_000_000.0
+                    percent = min(99.5, max(0.0, seconds / max(0.1, expected_seconds) * 100.0))
+                    if progress_callback and int(percent) != last_percent:
+                        last_percent = int(percent)
+                        progress_callback(percent)
+                except (ValueError, ZeroDivisionError):
+                    pass
+        stderr = process.stderr.read() if process.stderr else ""
+        return_code = process.wait()
+    except Exception:
+        process.kill()
+        process.wait()
+        raise
+    if return_code == 0 and progress_callback:
+        progress_callback(100.0)
+    return subprocess.CompletedProcess(cmd, return_code, "", stderr)
+
+
+def _normalized_video_serial(path: Path) -> Optional[int]:
+    """Read the final 3/4 digit serial immediately before .mp4; 3 digits gain a leading zero."""
+    match = re.search(r"_(\d{3,})\.mp4$", path.name, re.IGNORECASE)
+    if not match:
+        return None
+    digits = match.group(1)
+    normalized = digits[-4:] if len(digits) >= 4 else digits.zfill(4)
+    return int(normalized)
+
+
+def _validate_video_serial_sequence(files: list[Path], prefix: str) -> list[tuple[int, Path]]:
+    indexed: dict[int, Path] = {}
+    duplicates: list[str] = []
+    for file in files:
+        serial = _normalized_video_serial(file)
+        if serial is None:
+            continue
+        if serial in indexed:
+            duplicates.extend([indexed[serial].name, file.name])
+        else:
+            indexed[serial] = file
+    if duplicates:
+        raise RuntimeError("Duplicate normalized video serials were found:\n" + "\n".join(sorted(set(duplicates))))
+    if not indexed:
+        raise RuntimeError("No section MP4 filenames with a 3- or 4-digit serial immediately before .mp4 were found.")
+    first, last = min(indexed), max(indexed)
+    missing = [f"{prefix}_{number:04d}.mp4" for number in range(first, last + 1) if number not in indexed]
+    if missing:
+        raise RuntimeError(
+            f"Cannot combine: the section sequence is incomplete ({len(missing)} missing serial(s) "
+            f"between {first:04d} and {last:04d}). Missing filenames:\n"
+            + "\n".join(missing)
+        )
+    return sorted(indexed.items())
+
+
+def _combine_titlewise_then_final(
+    section_files: list[Path],
+    serials: list[int],
+    durations: list[float],
+    title_serials: set[int],
+    out_dir: Path,
+    prefix: str,
+    max_seconds: float,
+    transition_type: str,
+    transition_seconds: float,
+    progress_callback: Optional[Callable[[float, str], Any]] = None,
+) -> tuple[list[dict], list[dict]]:
+    """Create indivisible title-wise clips, then pack whole title clips into final clips."""
+    if not section_files:
+        raise RuntimeError("No processed section videos are available to combine.")
+    if not title_serials:
+        raise RuntimeError(
+            "No orange title-card sections were identified in video_checkpoint.json. "
+            "Each title-wise group must begin with its saved short_audio_orange_local title video."
+        )
+    starts = [i for i, serial in enumerate(serials) if serial in title_serials]
+    if not starts or starts[0] != 0:
+        raise RuntimeError(
+            "The first available section video is not an orange title card. "
+            "Restore the missing title video before combining."
+        )
+    bounds = starts + [len(section_files)]
+    title_clips: list[Path] = []
+    title_clip_durations: list[float] = []
+    title_metadata: list[dict] = []
+    total_duration = max(0.1, sum(durations))
+    completed_duration = 0.0
+
+    for group_number, (begin, end) in enumerate(zip(bounds, bounds[1:]), start=1):
+        group_files = section_files[begin:end]
+        group_serials = serials[begin:end]
+        group_durations = durations[begin:end]
+        group_seconds = sum(group_durations)
+        group_prefix = f"{prefix}_title_{group_number:04d}"
+        def title_progress(pct: float, base=completed_duration, weight=group_seconds):
+            if progress_callback:
+                progress_callback((base + weight * max(0.0, min(100.0, pct) / 100.0) ) / total_duration * 50.0,
+                                  f"Title-wise clip {group_number}: {pct:.0f}%")
+        made = combine_clips(
+            group_files, out_dir, group_prefix,
+            max_seconds=max(0.1, group_seconds + 1.0),
+            durations=group_durations,
+            transition_type=transition_type,
+            transition_seconds=transition_seconds,
+            progress_callback=title_progress,
+        )
+        if len(made) != 1:
+            raise RuntimeError(f"Title group {group_number} was unexpectedly split; refusing to continue.")
+        clip = Path(made[0]["path"])
+        title_clips.append(clip)
+        clip_duration = float(made[0]["seconds"])
+        title_clip_durations.append(clip_duration)
+        title_metadata.append({
+            "path": str(clip),
+            "title_serial": group_serials[0],
+            "first_serial": group_serials[0],
+            "last_serial": group_serials[-1],
+            "serials": group_serials,
+            "seconds": clip_duration,
+        })
+        completed_duration += group_seconds
+
+    def final_progress(pct: float):
+        if progress_callback:
+            progress_callback(50.0 + max(0.0, min(100.0, pct)) * 0.5,
+                              f"Final clip assembly: {pct:.0f}%")
+    final_clips = combine_clips(
+        title_clips, out_dir, prefix,
+        max_seconds=float(max_seconds),
+        durations=title_clip_durations,
+        transition_type=transition_type,
+        transition_seconds=transition_seconds,
+        progress_callback=final_progress,
+    )
+    for clip in final_clips:
+        title_indexes = clip["sections"]
+        serial_list = [serial for idx in title_indexes for serial in title_metadata[idx - 1]["serials"]]
+        clip["sections"] = serial_list
+        clip["first_serial"] = serial_list[0]
+        clip["last_serial"] = serial_list[-1]
+        clip["title_clips"] = [title_metadata[idx - 1]["path"] for idx in title_indexes]
+    if progress_callback:
+        progress_callback(100.0, "Combining completed: 100%")
+    return final_clips, title_metadata
+
 def combine_clips(
     section_videos: list[Any],
     out_dir: Any,
@@ -1937,6 +2103,7 @@ def combine_clips(
     durations: Optional[list[float]] = None,
     transition_type: str = "Crossfade",
     transition_seconds: float = 1.0,
+    progress_callback: Optional[Callable[[float], Any]] = None,
 ) -> list[dict]:
     files = [Path(str(item)) for item in section_videos]
     if not files:
@@ -1957,7 +2124,13 @@ def combine_clips(
             pass
     groups = group_by_duration(durations, float(max_seconds))
     results = []
+    total_weight = max(0.1, sum(float(durations[i]) for i in range(len(files))))
+    completed_weight = 0.0
     for number, group in enumerate(groups, start=1):
+        group_weight = max(0.1, sum(float(durations[i]) for i in group))
+        def report_group(pct: float, base=completed_weight, weight=group_weight):
+            if progress_callback:
+                progress_callback((base + weight * max(0.0, min(100.0, pct) / 100.0)) / total_weight * 100.0)
         destination = out_dir / f"{prefix}_final_{number:02d}.mp4"
         temporary = destination.with_name(destination.stem + ".tmp.mp4")
         group_files = [files[i] for i in group]
@@ -1967,12 +2140,12 @@ def combine_clips(
             listing.write_text("\n".join(_concat_line(file) for file in group_files) + "\n", encoding="utf-8")
             command = [_ffmpeg(), "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0",
                        "-i", str(listing), "-c", "copy", "-movflags", "+faststart", str(temporary)]
-            completed = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace")
+            completed = _run_ffmpeg_with_progress(command, group_weight, report_group)
             if completed.returncode != 0:
                 command = [_ffmpeg(), "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0",
                            "-i", str(listing), "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
                            "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(temporary)]
-                completed = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace")
+                completed = _run_ffmpeg_with_progress(command, group_weight, report_group)
                 if completed.returncode != 0:
                     raise RuntimeError(f"FFmpeg could not combine the clips:\n{completed.stderr[-1500:]}")
             try:
@@ -2031,7 +2204,7 @@ def combine_clips(
                 "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
                 "-movflags", "+faststart", str(temporary),
             ]
-            completed = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace")
+            completed = _run_ffmpeg_with_progress(command, max(0.1, sum(group_durations)), report_group)
             if completed.returncode != 0:
                 raise RuntimeError(f"FFmpeg could not apply {transition_type} transition:\n{completed.stderr[-1800:]}")
         temporary.replace(destination)
@@ -2043,6 +2216,9 @@ def combine_clips(
             "sections": [i + 1 for i in group],
             "seconds": effective_seconds,
         })
+        completed_weight += group_weight
+        if progress_callback:
+            progress_callback(min(100.0, completed_weight / total_weight * 100.0))
     return results
 
 def glob_escape(value: str) -> str:
@@ -3202,49 +3378,27 @@ def burn_and_combine_existing_videos(
 
     book_name, part_number, author_name = project_meta(directory)
     prefix = project_prefix(book_name, part_number)
-    raw_files = sorted(
-        (
-            file for file in section_dir.glob(f"{glob_escape(prefix)}_*.mp4")
-            if re.search(r"_(\d+)\.mp4$", file.name)
-        ),
-        key=lambda file: int(re.search(r"_(\d+)\.mp4$", file.name).group(1)),
-    )
-    # The first poetry title section can be rendered locally as the orange
-    # short-audio card (<5 seconds). Explicitly pin that special title asset
-    # to the beginning of every combine, before the numbered poem sections.
-    title_candidates = []
-    for candidate in raw_files:
-        candidate_match = re.search(r"_(\d+)\.mp4$", candidate.name)
-        candidate_index = int(candidate_match.group(1)) if candidate_match else -1
-        candidate_entry = (checkpoint.get("sections") or {}).get(str(candidate_index)) or {}
-        candidate_audio = find_audio_section(directory, candidate_index) if candidate_index > 0 else None
-        try:
-            candidate_audio_duration = (
-                float(probe_media(candidate_audio).get("duration") or 0.0)
-                if candidate_audio and Path(str(candidate_audio)).is_file()
-                else 0.0
-            )
-        except Exception:
-            candidate_audio_duration = 0.0
-        if (
-            candidate_index == 1
-            and candidate_entry.get("engine") == "short_audio_orange_local"
-            and 0.0 < candidate_audio_duration < SHORT_AUDIO_MAX_SECONDS
-        ):
-            # The orange title card intentionally includes lead/tail padding,
-            # so its MP4 duration can exceed five seconds. Identify it by the
-            # source audio duration, not by the padded video duration.
-            title_candidates.append(candidate)
-    if title_candidates:
-        title_video = title_candidates[0]
-        raw_files = [title_video] + [file for file in raw_files if file != title_video]
+    candidate_files = [
+        file for file in section_dir.glob(f"{glob_escape(prefix)}_*.mp4")
+        if _normalized_video_serial(file) is not None
+    ]
+    indexed_files = _validate_video_serial_sequence(candidate_files, prefix)
+    serial_to_file = dict(indexed_files)
+    raw_files = [file for _serial, file in indexed_files]
+    normalized_serials = [serial for serial, _file in indexed_files]
     if not raw_files:
         raise RuntimeError(f"No original section videos were found in {section_dir}.")
     checkpoint_sections = checkpoint.get("sections") or {}
+    title_serials = {
+        serial for serial, _file in indexed_files
+        if str((checkpoint_sections.get(str(serial)) or {}).get("engine") or "").casefold()
+        in {"short_audio_orange_local", "orange_title_card"}
+    }
     checkpoint_paths_rebased = False
     for source in raw_files:
-        match_index = re.search(r"_(\d+)\.mp4$", source.name)
-        section_index = int(match_index.group(1))
+        section_index = _normalized_video_serial(source)
+        if section_index is None:
+            raise RuntimeError(f"Cannot determine the normalized section serial for {source.name}.")
         saved_entry = checkpoint_sections.get(str(section_index)) or {}
         saved_path_value = str(saved_entry.get("path") or "").strip()
         saved_path = Path(saved_path_value).expanduser() if saved_path_value else None
@@ -3464,14 +3618,24 @@ def burn_and_combine_existing_videos(
         message=message,
     )
     notify(message, len(raw_files))
-    clips = combine_clips(
+    processed_serials = [_normalized_video_serial(path) for path in processed_files]
+    if any(serial is None for serial in processed_serials):
+        raise RuntimeError("A processed section video has an invalid 3/4-digit serial.")
+    clips, titlewise_clips = _combine_titlewise_then_final(
         processed_files,
+        [int(serial) for serial in processed_serials],
+        durations,
+        title_serials,
         processed_dir,
         prefix,
         float(max_clip_seconds),
-        durations,
-        transition_type=transition_type,
-        transition_seconds=1.0,
+        transition_type,
+        1.0,
+        progress_callback=(
+            (lambda pct, phase: progress_callback(
+                f"FFmpeg {phase}", len(raw_files), len(raw_files), float(pct)
+            )) if progress_callback else None
+        ),
     )
     final_message = (
         f"Burn and Combine completed: {burned_count} section video(s) burned, "
@@ -3487,6 +3651,7 @@ def burn_and_combine_existing_videos(
         "final_video": clips[0]["path"] if clips else None,
         "section_videos": [str(file) for file in raw_files],
         "processed_section_videos": [str(file) for file in processed_files],
+        "titlewise_clips": titlewise_clips,
         "output_directory": str(processed_dir),
         "burned_section_count": burned_count,
         "skipped_section_count": skipped_count,
