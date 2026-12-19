@@ -2774,7 +2774,7 @@ def combine_finished_videos(project_directory, max_minutes, transition_type, ove
         daemon=True,
     )
     worker.start()
-    choice_text = "overwrite all processed section videos" if overwrite_existing else "keep valid existing burns and process only remaining/outdated videos"
+    choice_text = "overwrite all processed section videos" if overwrite_existing else "keep existing processed videos and burn only missing or unreadable videos"
     last_status = f"Burn and Combine started. Selected behaviour: {choice_text}."
     progress(0, desc="Preparing video combining")
     yield last_status, None, None, gr.update(visible=False)
@@ -3091,7 +3091,7 @@ with gr.Blocks(title="MandirStudio — Book Production Studio", elem_id="f5pdfst
             gr.Markdown("### Burn and Combine confirmation")
             burn_overwrite_choice = gr.Radio(
                 choices=[
-                    ("No — keep already burned videos and process only remaining/outdated videos", "no"),
+                    ("No — keep existing processed videos; burn only missing or unreadable videos", "no"),
                     ("Yes — overwrite and burn every section video again", "yes"),
                 ],
                 value="no",
