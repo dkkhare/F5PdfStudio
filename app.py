@@ -2742,7 +2742,7 @@ def refresh_pipeline_status(project_directory):
     return pipeline.format_pipeline_status(project_directory)
 
 
-def combine_finished_videos(project_directory, max_minutes, transition_type, overwrite_choice="no"):
+def combine_finished_videos(project_directory, max_minutes, transition_type, overwrite_choice="no", progress=gr.Progress(track_tqdm=False)):
     """Run burn/combine in the background and stream per-section progress to the UI."""
     if not str(project_directory or "").strip():
         raise gr.Error("Open or create a project first.")
@@ -2751,8 +2751,8 @@ def combine_finished_videos(project_directory, max_minutes, transition_type, ove
     finished = threading.Event()
     outcome = {}
 
-    def report_progress(message, done=0, total=0):
-        progress_events.put((str(message), int(done or 0), int(total or 0)))
+    def report_progress(message, done=0, total=0, percent=None):
+        progress_events.put((str(message), int(done or 0), int(total or 0), percent))
 
     def run_burn_and_combine():
         try:
@@ -2776,15 +2776,19 @@ def combine_finished_videos(project_directory, max_minutes, transition_type, ove
     worker.start()
     choice_text = "overwrite all processed section videos" if overwrite_existing else "keep valid existing burns and process only remaining/outdated videos"
     last_status = f"Burn and Combine started. Selected behaviour: {choice_text}."
+    progress(0, desc="Preparing video combining")
     yield last_status, None, None, gr.update(visible=False)
 
     while not finished.is_set() or not progress_events.empty():
         try:
-            message, done, total = progress_events.get(timeout=0.25)
+            message, done, total, percent = progress_events.get(timeout=0.25)
         except queue.Empty:
             continue
         progress_line = f"\nProgress: {done}/{total} section videos" if total else ""
         last_status = message + progress_line
+        if percent is not None:
+            bounded_percent = max(0.0, min(100.0, float(percent)))
+            progress(bounded_percent / 100.0, desc=f"FFmpeg: {bounded_percent:.0f}%")
         yield last_status, None, None, gr.update(visible=False)
 
     worker.join(timeout=1)
