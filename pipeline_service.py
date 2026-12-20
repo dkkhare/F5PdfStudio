@@ -2062,29 +2062,87 @@ def _combine_titlewise_then_final(
     total_duration = max(0.1, sum(durations))
     completed_duration = 0.0
 
+    # Persist each completed title-wise clip. If combining is interrupted, the
+    # next run reuses only clips whose exact source files and combine settings
+    # still match; completed title groups are not encoded again.
+    resume_path = out_dir / f"{prefix}_combine_checkpoint.json"
+    resume_state = _read_json(resume_path)
+    resume_titles = resume_state.setdefault("title_groups", {})
+
+    def input_signature(files: list[Path], group_durations: list[float]) -> str:
+        payload = {
+            "inputs": [
+                {
+                    "name": file.name,
+                    "size": file.stat().st_size,
+                    "mtime_ns": file.stat().st_mtime_ns,
+                }
+                for file in files
+            ],
+            "durations": [round(float(value), 6) for value in group_durations],
+            "transition_type": str(transition_type),
+            "transition_seconds": float(transition_seconds),
+        }
+        return hashlib.sha256(
+            json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+
     for group_number, (begin, end) in enumerate(zip(bounds, bounds[1:]), start=1):
         group_files = section_files[begin:end]
         group_serials = serials[begin:end]
         group_durations = durations[begin:end]
         group_seconds = sum(group_durations)
         group_prefix = f"{prefix}_title_{group_number:04d}"
-        def title_progress(pct: float, base=completed_duration, weight=group_seconds):
+        expected_path = out_dir / f"{group_prefix}_final_01.mp4"
+        signature = input_signature(group_files, group_durations)
+        saved = resume_titles.get(str(group_number)) or {}
+        clip_duration = 0.0
+        reused = False
+        if (
+            saved.get("signature") == signature
+            and saved.get("path") == str(expected_path)
+            and expected_path.is_file()
+            and expected_path.stat().st_size >= 1000
+        ):
+            try:
+                clip_duration = float(probe_media(expected_path).get("duration") or 0.0)
+                reused = clip_duration > 0
+            except Exception:
+                reused = False
+        if reused:
+            clip = expected_path
             if progress_callback:
-                progress_callback((base + weight * max(0.0, min(100.0, pct) / 100.0) ) / total_duration * 50.0,
-                                  f"Title-wise clip {group_number}: {pct:.0f}%")
-        made = combine_clips(
-            group_files, out_dir, group_prefix,
-            max_seconds=max(0.1, group_seconds + 1.0),
-            durations=group_durations,
-            transition_type=transition_type,
-            transition_seconds=transition_seconds,
-            progress_callback=title_progress,
-        )
-        if len(made) != 1:
-            raise RuntimeError(f"Title group {group_number} was unexpectedly split; refusing to continue.")
-        clip = Path(made[0]["path"])
+                progress_callback(
+                    min(50.0, (completed_duration + group_seconds) / total_duration * 50.0),
+                    f"Title-wise clip {group_number}: reused completed clip",
+                )
+        else:
+            def title_progress(pct: float, base=completed_duration, weight=group_seconds):
+                if progress_callback:
+                    progress_callback((base + weight * max(0.0, min(100.0, pct) / 100.0)) / total_duration * 50.0,
+                                      f"Title-wise clip {group_number}: {pct:.0f}%")
+            made = combine_clips(
+                group_files, out_dir, group_prefix,
+                max_seconds=max(0.1, group_seconds + 1.0),
+                durations=group_durations,
+                transition_type=transition_type,
+                transition_seconds=transition_seconds,
+                progress_callback=title_progress,
+            )
+            if len(made) != 1:
+                raise RuntimeError(f"Title group {group_number} was unexpectedly split; refusing to continue.")
+            clip = Path(made[0]["path"])
+            clip_duration = float(made[0]["seconds"])
+            resume_titles[str(group_number)] = {
+                "signature": signature,
+                "path": str(clip),
+                "duration": clip_duration,
+                "completed": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            resume_state["version"] = 1
+            resume_state["updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            _atomic_json(resume_path, resume_state)
         title_clips.append(clip)
-        clip_duration = float(made[0]["seconds"])
         title_clip_durations.append(clip_duration)
         title_metadata.append({
             "path": str(clip),
