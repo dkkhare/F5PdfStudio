@@ -2199,13 +2199,11 @@ def combine_clips(
         raise ValueError(f"Unsupported section transition: {transition_type}")
     transition_seconds = max(0.1, min(1.0, float(transition_seconds or 1.0)))
     use_transition = transition != "none" and len(files) > 1
-    for old in out_dir.glob(f"{glob_escape(prefix)}_final_*.mp4"):
-        try:
-            old.unlink()
-        except OSError:
-            pass
     groups = group_by_duration(durations, float(max_seconds))
     results = []
+    resume_path = out_dir / f"{prefix}_parts_checkpoint.json"
+    resume_state = _read_json(resume_path)
+    resume_parts = resume_state.setdefault("parts", {})
     total_weight = max(0.1, sum(float(durations[i]) for i in range(len(files))))
     completed_weight = 0.0
     for number, group in enumerate(groups, start=1):
@@ -2217,6 +2215,40 @@ def combine_clips(
         temporary = destination.with_name(destination.stem + ".tmp.mp4")
         group_files = [files[i] for i in group]
         group_durations = [float(durations[i]) for i in group]
+        part_payload = {
+            "inputs": [
+                {"name": file.name, "size": file.stat().st_size, "mtime_ns": file.stat().st_mtime_ns}
+                for file in group_files
+            ],
+            "durations": [round(value, 6) for value in group_durations],
+            "max_seconds": float(max_seconds),
+            "transition_type": transition,
+            "transition_seconds": transition_seconds,
+        }
+        part_signature = hashlib.sha256(
+            json.dumps(part_payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+        saved_part = resume_parts.get(str(number)) or {}
+        if (
+            saved_part.get("signature") == part_signature
+            and saved_part.get("path") == str(destination)
+            and destination.is_file()
+            and destination.stat().st_size >= 1000
+        ):
+            try:
+                saved_duration = float(probe_media(destination).get("duration") or 0.0)
+            except Exception:
+                saved_duration = 0.0
+            if saved_duration > 0:
+                results.append({
+                    "path": str(destination),
+                    "sections": [i + 1 for i in group],
+                    "seconds": saved_duration,
+                })
+                completed_weight += group_weight
+                if progress_callback:
+                    progress_callback(min(100.0, completed_weight / total_weight * 100.0))
+                continue
         if not use_transition or len(group_files) == 1:
             listing = out_dir / f"concat_{number:02d}.txt"
             listing.write_text("\n".join(_concat_line(file) for file in group_files) + "\n", encoding="utf-8")
@@ -2298,6 +2330,15 @@ def combine_clips(
             "sections": [i + 1 for i in group],
             "seconds": effective_seconds,
         })
+        resume_parts[str(number)] = {
+            "signature": part_signature,
+            "path": str(destination),
+            "duration": effective_seconds,
+            "completed": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        resume_state["version"] = 1
+        resume_state["updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        _atomic_json(resume_path, resume_state)
         completed_weight += group_weight
         if progress_callback:
             progress_callback(min(100.0, completed_weight / total_weight * 100.0))
