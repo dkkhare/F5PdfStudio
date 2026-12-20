@@ -273,7 +273,7 @@ def confirm_project_deletion(project_name):
     try:
         removed = delete_project_files(project_name)
     except Exception as exc:
-        raise gr.Error(f"Could not delete project '{project_name}':\\n{exc}") from exc
+        raise gr.Error(f"Could not delete project '{project_name}':\n{exc}") from exc
     choices = [NEW_PROJECT_CHOICE, *list_existing_projects()]
     return (
         gr.Dropdown(choices=choices, value=NEW_PROJECT_CHOICE),
@@ -2831,13 +2831,13 @@ def regenerate_all_srt_files_from_ui(project_directory, regeneration_mode):
             project_directory, missing_only=regenerate_missing_only
         )
     except Exception as exc:
-        raise gr.Error(f"Could not regenerate project SRT files:\\n{exc}") from exc
+        raise gr.Error(f"Could not regenerate project SRT files:\n{exc}") from exc
     files = list(result.get("srt_files") or [])
     layout = "Poetry layout (section heading kept intact)" if result.get("poetry_rules_applied") else "standard document wrapping"
     action = "missing" if regenerate_missing_only else "all"
     status = (
-        f"Regenerated {len(files)} {action} SRT file(s) out of {result.get('section_count', 0)} sections.\\n"
-        f"Subtitle layout: {layout}.\\n"
+        f"Regenerated {len(files)} {action} SRT file(s) out of {result.get('section_count', 0)} sections.\n"
+        f"Subtitle layout: {layout}.\n"
         "SRT files are saved in video/assets. Audio and videos were not changed."
     )
     return status, files
