@@ -3362,8 +3362,9 @@ def regenerate_project_srt_files(
     height: Optional[int] = None,
     font_name: Optional[str] = None,
     font_size: Optional[int] = None,
+    missing_only: bool = False,
 ) -> dict:
-    """Regenerate all project SRTs and matching review assets without touching videos."""
+    """Regenerate all SRTs, or only missing SRTs, without touching videos."""
     directory = Path(str(project_dir)).expanduser()
     if not directory.is_dir():
         raise RuntimeError(f"Project folder does not exist: {directory}")
@@ -3390,7 +3391,14 @@ def regenerate_project_srt_files(
     ordered: list[dict] = []
     audio_paths: list[Optional[Path]] = []
     section_asset_srts: list[str] = []
+    assets_directory = video_directory(directory) / "assets"
+    assets_directory.mkdir(parents=True, exist_ok=True)
+    skipped_existing = 0
     for index, section_text in enumerate(sections, start=1):
+        expected_srt = assets_directory / f"{section_stem(book_name, part_number, index)}.srt"
+        if missing_only and expected_srt.is_file() and expected_srt.stat().st_size > 0:
+            skipped_existing += 1
+            continue
         audio_path = find_audio_section(directory, index)
         video_path = video_section_path(directory, index)
         timing_source = audio_path if audio_path and audio_path.is_file() else (
@@ -3446,6 +3454,8 @@ def regenerate_project_srt_files(
         "srt_files": list(dict.fromkeys(section_asset_srts)),
         "section_count": len(sections),
         "poetry_rules_applied": poetry,
+        "skipped_existing": skipped_existing,
+        "missing_only": bool(missing_only),
     }
 
 
