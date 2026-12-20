@@ -2822,21 +2822,23 @@ def combine_finished_videos(project_directory, max_minutes, transition_type, ove
     yield text, (clips[0] if clips else None), downloads, gr.update(visible=False)
 
 
-def regenerate_all_srt_files_from_ui(project_directory):
+def regenerate_all_srt_files_from_ui(project_directory, regeneration_mode):
     if not str(project_directory or "").strip():
         raise gr.Error("Open or create a project first.")
+    regenerate_missing_only = str(regeneration_mode or "all").lower() == "missing"
     try:
-        result = pipeline.regenerate_project_srt_files(project_directory)
+        result = pipeline.regenerate_project_srt_files(
+            project_directory, missing_only=regenerate_missing_only
+        )
     except Exception as exc:
-        raise gr.Error(f"Could not regenerate project SRT files:\n{exc}") from exc
+        raise gr.Error(f"Could not regenerate project SRT files:\\n{exc}") from exc
     files = list(result.get("srt_files") or [])
-    mode = "Poetry layout (section heading kept intact)" if result.get("poetry_rules_applied") else "standard document wrapping"
+    layout = "Poetry layout (section heading kept intact)" if result.get("poetry_rules_applied") else "standard document wrapping"
+    action = "missing" if regenerate_missing_only else "all"
     status = (
-        f"Regenerated {len(files)} section SRT files for {result.get('section_count', 0)} sections.\n"
-        f"Subtitle layout: {mode}.\n"
-        "The latest SRTs overwrite the burn-ready files in video/assets.\n"
-        "Trailing full stops were removed from subtitle lines.\n"
-        "Obsolete duplicate SRT files in video/subtitles were cleaned up. Audio and videos were not changed."
+        f"Regenerated {len(files)} {action} SRT file(s) out of {result.get('section_count', 0)} sections.\\n"
+        f"Subtitle layout: {layout}.\\n"
+        "SRT files are saved in video/assets. Audio and videos were not changed."
     )
     return status, files
 
@@ -3085,7 +3087,12 @@ with gr.Blocks(title="MandirStudio — Book Production Studio", elem_id="f5pdfst
             pause_video_button = gr.Button("Pause after current video section")
             resume_video_button = gr.Button("Resume video generation")
             stop_video_button = gr.Button("Stop after current video section", variant="stop")
-            regenerate_srt_button = gr.Button("Regenerate All SRT Files")
+            regenerate_srt_mode = gr.Radio(
+                choices=[("Regenerate missing SRT files only", "missing"), ("Regenerate all SRT files", "all")],
+                value="missing",
+                label="SRT regeneration",
+            )
+            regenerate_srt_button = gr.Button("Regenerate SRT Files")
             combine_now_button = gr.Button("Burn and Combine", variant="primary")
         with gr.Group(visible=False) as burn_confirmation_group:
             gr.Markdown("### Burn and Combine confirmation")
@@ -3499,7 +3506,7 @@ with gr.Blocks(title="MandirStudio — Book Production Studio", elem_id="f5pdfst
     stop_gemini_button.click(fn=_stop_stage("gemini", True), inputs=[], outputs=gemini_control_status, concurrency_id="gemini_controls")
     regenerate_srt_button.click(
         fn=regenerate_all_srt_files_from_ui,
-        inputs=[project_output_path],
+        inputs=[project_output_path, regenerate_srt_mode],
         outputs=[video_control_status, subtitle_download],
         concurrency_limit=1,
         concurrency_id="srt_regeneration",
